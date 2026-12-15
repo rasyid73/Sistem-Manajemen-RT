@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "ID_SURAT": "SRT-1789876292094",
+      "TANGGAL": "2026-09-20T07:00:00.000Z",
+      "WARGA_ID": "IMP-f33zidf6c",
+      "JENIS_SURAT": "Surat Keterangan Domisili",
+      "KEPERLUAN": "Surat Keterangan Domisili",
+      "STATUS": "Proses",
+      "FILE_PDF": ""
+    }
+  ],
+  "deletedKeys": []
+}

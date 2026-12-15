@@ -1,0 +1,8 @@
+{
+  "name": "Sistem Administrasi RT",
+  "description": "Sistem informasi manajemen warga dan keuangan RT terintegrasi Google Sheets dan WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

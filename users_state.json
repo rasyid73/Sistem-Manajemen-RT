@@ -1,0 +1,34 @@
+[
+  {
+    "ID_USER": "1",
+    "NAMA": "Administrator",
+    "USERNAME": "admin",
+    "ROLE": "admin",
+    "STATUS": "aktif",
+    "PASSWORD_HASH": "scrypt:471dc40b945f18278641c461143a8b97:d1a90404e3290a1f48e873847dee7e7bce0914823a671bfefcabed8101cc5018ccadd13caf9367c1f0a92c113e9acd0386dd99b768fcec5a9c25222efde8baeb"
+  },
+  {
+    "ID_USER": "2",
+    "NAMA": "Ketua RT",
+    "USERNAME": "ketua",
+    "ROLE": "ketua",
+    "STATUS": "aktif",
+    "PASSWORD_HASH": "scrypt:e1becd011a6951eda75d7bed4f7e1528:5e8bfedab1168ad58fe9e56b68ad32dbf2651e633825726a1d09b0b9a43d09f6c7d5d734d09b0ec7a1109f792abe04480cfda851de6db8be1786c8e649826cfd"
+  },
+  {
+    "ID_USER": "3",
+    "NAMA": "Bendahara",
+    "USERNAME": "bendahara",
+    "ROLE": "bendahara",
+    "STATUS": "aktif",
+    "PASSWORD_HASH": "scrypt:bb52969ca7ac28c1968639de99c00d78:b22800006b5ea377fc8cf4f1fd0adffcb03c4d59889fe8233fe6bebee700751a16817ac121a79cd7ec8ea85adbac22724b245d310403a3230c75d7469e70444b"
+  },
+  {
+    "ID_USER": "4",
+    "NAMA": "Sekretaris",
+    "USERNAME": "sekretaris",
+    "ROLE": "sekretaris",
+    "STATUS": "aktif",
+    "PASSWORD_HASH": "scrypt:1956016b50934e6b59efcfd0c1c9667b:6bbc4fc78e48a214df382e36b8682519093078256bd2026507d489b40ac257bac1d36edf967129cadbfcd24ac5f743536f6e96a0071a1d7515095af2be768de1"
+  }
+]

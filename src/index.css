@@ -1,0 +1,90 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-brand-primary: var(--brand-primary, #059669);
+  --color-brand-hover: var(--brand-hover, #047857);
+  --color-brand-sidebar: var(--brand-sidebar, #022c22);
+  --color-brand-sidebar-hover: var(--brand-sidebar-hover, #064e3b);
+  --color-brand-sidebar-text: var(--brand-sidebar-text, #6ee7b7);
+}
+
+@layer base {
+  :root {
+    --brand-primary: #059669; /* Emerald 600 */
+    --brand-hover: #047857; /* Emerald 700 */
+    --brand-sidebar: #022c22; /* Emerald 950 */
+    --brand-sidebar-hover: #064e3b; /* Emerald 900 */
+    --brand-sidebar-text: #6ee7b7; /* Emerald 300 */
+  }
+
+  [data-theme="blue"] {
+    --brand-primary: #2563eb; /* Blue 600 */
+    --brand-hover: #1d4ed8; /* Blue 700 */
+    --brand-sidebar: #172554; /* Blue 950 */
+    --brand-sidebar-hover: #1e3a8a; /* Blue 900 */
+    --brand-sidebar-text: #93c5fd; /* Blue 300 */
+  }
+
+  [data-theme="indigo"] {
+    --brand-primary: #4f46e5; /* Indigo 600 */
+    --brand-hover: #4338ca; /* Indigo 700 */
+    --brand-sidebar: #1e1b4b; /* Indigo 950 */
+    --brand-sidebar-hover: #312e81; /* Indigo 900 */
+    --brand-sidebar-text: #a5b4fc; /* Indigo 300 */
+  }
+
+  [data-theme="rose"] {
+    --brand-primary: #e11d48; /* Rose 600 */
+    --brand-hover: #be123c; /* Rose 700 */
+    --brand-sidebar: #4c0519; /* Rose 950 */
+    --brand-sidebar-hover: #881337; /* Rose 900 */
+    --brand-sidebar-text: #fda4af; /* Rose 300 */
+  }
+
+  [data-theme="amber"] {
+    --brand-primary: #d97706; /* Amber 600 */
+    --brand-hover: #b45309; /* Amber 700 */
+    --brand-sidebar: #451a03; /* Amber 950 */
+    --brand-sidebar-hover: #78350f; /* Amber 900 */
+    --brand-sidebar-text: #fcd34d; /* Amber 300 */
+  }
+
+  [data-theme="slate"] {
+    --brand-primary: #475569; /* Slate 600 */
+    --brand-hover: #334155; /* Slate 700 */
+    --brand-sidebar: #0f172a; /* Slate 950 */
+    --brand-sidebar-hover: #1e293b; /* Slate 900 */
+    --brand-sidebar-text: #cbd5e1; /* Slate 300 */
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased font-sans transition-colors duration-300;
+  }
+}
+
+@layer components {
+  .geometric-card {
+    @apply bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden;
+  }
+  
+  .geometric-btn-primary {
+    @apply bg-brand-primary hover:bg-brand-hover text-white font-bold rounded-lg transition-all shadow-md flex items-center justify-center gap-2;
+  }
+
+  .geometric-btn-secondary {
+    @apply bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold rounded-lg transition-all flex items-center justify-center gap-2;
+  }
+}
+
+/* Custom Utilities for Geometric Balance */
+.glass-sidebar {
+  background: var(--brand-sidebar);
+}
+
+.text-geometric-header {
+  @apply text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400;
+}

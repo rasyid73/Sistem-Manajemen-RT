@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "ID_PENGADUAN": "PGD-1789876145645",
+      "TANGGAL": "2026-09-20T07:00:00.000Z",
+      "WARGA_ID": "IMP-f33zidf6c",
+      "KATEGORI": "Jalan & Saluran Air (Drainase)",
+      "ISI_PENGADUAN": "Drainase rusak",
+      "STATUS": "Masuk",
+      "FOTO": ""
+    }
+  ],
+  "deletedKeys": []
+}

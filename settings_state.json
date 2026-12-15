@@ -1,0 +1,21 @@
+{
+  "ID_SETTING": "1",
+  "RT": "004",
+  "RW": "003",
+  "KELURAHAN_DESA": "Kutabanjarnegara",
+  "KECAMATAN": "Banjarnegara",
+  "KABUPATEN_KOTA": "Banjarnegara",
+  "PROVINSI": "Jawa Tengah",
+  "KETUA_RT": "Efendi Sutoyo",
+  "SEKRETARIS": "Sarwono",
+  "BENDAHARA": "Mukhlisin",
+  "ALAMAT_LENGKAP": "Jl. Jend. Sudirman, Gang Kebaon",
+  "NOMOR_HP_OFFICIAL_RT": "",
+  "FONNTE_API_TOKEN": "",
+  "HP_KETUA_RT": "628123456781",
+  "HP_SEKRETARIS": "628123456782",
+  "HP_BENDAHARA": "628123456783",
+  "NOMOR_HP": "628123456789",
+  "TOKEN_FONNTE": "1rVArJdUrSzhDxEubdQy",
+  "THEME": "emerald"
+}
