@@ -107,11 +107,10 @@ const isTestWargaClient = (w: any): boolean => {
   if (['3173010101900001', '3201010101010001', '3201010101010010', '3201010101010099'].includes(nik)) return true;
 
   // Filter requested test records
-  if (name.includes('tanpa-kk') || name.includes('tanpa-kk-budi santoso')) return true;
+  if (name.includes('tanpa-kk')) return true;
   if (name.includes('tes warga baru') || name.includes('test warga baru')) return true;
   if (name.includes('budi test') || name.includes('test budi')) return true;
   if (name.includes('tes import auto') || name.includes('test import auto')) return true;
-  if (name.includes('budi santoso') && (name.includes('test') || name.includes('update') || !w.NOMOR_KK)) return true;
 
   return false;
 };
@@ -191,11 +190,19 @@ export default function WargaPage({ user }: { user: User }) {
   const [formData, setFormData] = useState<Partial<Warga>>(INITIAL_WARGA);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [settings, setSettings] = useState<Setting | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [autoSaveHint, setAutoSaveHint] = useState('');
+  const lastSavedWargaRef = useRef<string>('');
+  const formDataRef = useRef<Partial<Warga>>(INITIAL_WARGA);
+  const selectedWargaRef = useRef<Warga | null>(null);
+  const isModalOpenRef = useRef<boolean>(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Import Modal & Status states
   const [loadError, setLoadError] = useState<string | null>(null);
   const [importSkippedCount, setImportSkippedCount] = useState(0);
+  const [importSkipReasons, setImportSkipReasons] = useState<string[]>([]);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [importPreview, setImportPreview] = useState<{
     fileName: string;
@@ -217,8 +224,8 @@ export default function WargaPage({ user }: { user: User }) {
     }).catch(() => {});
   }, []);
 
-  async function loadWarga() {
-    setLoading(true);
+  async function loadWarga(silent = false) {
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       const result = await api.fetch('getWarga');
@@ -278,9 +285,142 @@ export default function WargaPage({ user }: { user: User }) {
       setLoadError(errMsg);
       showToast('error', 'Gagal memuat data warga: ' + errMsg);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
+
+  const buildCleanWargaPayload = (fd: Partial<Warga>) => ({
+    ...fd,
+    HP_WHATSAPP: formatIndonesianPhone(fd.HP_WHATSAPP),
+    STATUS_WARGA: fd.STATUS_WARGA || 'Asli',
+    KETERANGAN: fd.KETERANGAN || 'Umum',
+    KETERANGAN_TINGGAL: fd.KETERANGAN_TINGGAL || 'Mukim',
+  });
+
+  const isWargaAutoSaveValid = (payloadData: Partial<Warga>) => {
+    const namaValid = Boolean(payloadData.NAMA_LENGKAP && String(payloadData.NAMA_LENGKAP).trim().length >= 3);
+    const nikValid = Boolean(payloadData.NIK && /^\d{16}$/.test(String(payloadData.NIK).trim()));
+    const kkValid = Boolean(payloadData.NOMOR_KK && /^\d{16}$/.test(String(payloadData.NOMOR_KK).trim()));
+    const hpValid = !payloadData.HP_WHATSAPP || !validateIndonesianPhone(payloadData.HP_WHATSAPP, false);
+    return namaValid && nikValid && kkValid && hpValid;
+  };
+
+  const flushPendingWargaSave = () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const currentTarget = selectedWargaRef.current;
+    if (!canEdit || !isModalOpenRef.current || !currentTarget?.ID_WARGA) return;
+    const payloadData = buildCleanWargaPayload(formDataRef.current);
+    const serialized = JSON.stringify(payloadData);
+    if (!lastSavedWargaRef.current || serialized === lastSavedWargaRef.current) return;
+    if (!isWargaAutoSaveValid(payloadData)) return;
+
+    lastSavedWargaRef.current = serialized;
+    void api.fetch('updateWarga', {
+      id: currentTarget.ID_WARGA,
+      data: payloadData
+    }).catch(() => {});
+  };
+
+  const closeWargaModal = () => {
+    flushPendingWargaSave();
+    setIsModalOpen(false);
+  };
+
+  useEffect(() => {
+    formDataRef.current = formData;
+  }, [formData]);
+
+  useEffect(() => {
+    selectedWargaRef.current = selectedWarga;
+  }, [selectedWarga]);
+
+  useEffect(() => {
+    isModalOpenRef.current = isModalOpen;
+  }, [isModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingWargaSave();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      setAutoSaveStatus('idle');
+      setAutoSaveHint('');
+      lastSavedWargaRef.current = '';
+      return;
+    }
+    if (selectedWarga?.ID_WARGA) {
+      lastSavedWargaRef.current = JSON.stringify(buildCleanWargaPayload(formData));
+      setAutoSaveStatus('idle');
+      setAutoSaveHint('Perubahan valid tersimpan otomatis');
+    } else {
+      setAutoSaveStatus('idle');
+      setAutoSaveHint('');
+    }
+  }, [isModalOpen, selectedWarga?.ID_WARGA]);
+
+  useEffect(() => {
+    if (!canEdit || !isModalOpen || !selectedWarga?.ID_WARGA) return;
+    const payloadData = buildCleanWargaPayload(formData);
+    const serialized = JSON.stringify(payloadData);
+    if (!lastSavedWargaRef.current || serialized === lastSavedWargaRef.current) return;
+
+    if (!isWargaAutoSaveValid(payloadData)) {
+      setAutoSaveStatus('idle');
+      setAutoSaveHint('Lengkapi Nama, NIK 16 digit & KK 16 digit agar tersimpan otomatis');
+      return;
+    }
+
+    setAutoSaveStatus('saving');
+    setAutoSaveHint('Menyimpan perubahan otomatis...');
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(async () => {
+      autoSaveTimerRef.current = null;
+      try {
+        const res: any = await api.fetch('updateWarga', {
+          id: selectedWarga.ID_WARGA,
+          data: payloadData
+        });
+        if (res && res.success === false) {
+          throw new Error(res.message || 'Gagal menyimpan otomatis');
+        }
+        lastSavedWargaRef.current = serialized;
+        setAutoSaveStatus('saved');
+        setAutoSaveHint('Perubahan data warga otomatis tersimpan');
+        loadWarga(true);
+      } catch (err: any) {
+        setAutoSaveStatus('error');
+        setAutoSaveHint(err?.message || 'Gagal menyimpan otomatis');
+      }
+    }, 750);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [canEdit, isModalOpen, selectedWarga?.ID_WARGA, formData]);
+
+  useEffect(() => {
+    if (!isModalOpen || selectedWarga?.ID_WARGA) return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('rt_draft_warga_new', JSON.stringify(formData));
+      } catch {}
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [isModalOpen, selectedWarga?.ID_WARGA, formData]);
 
   const getAge = (birthDateString?: string) => {
     if (!birthDateString) return null;
@@ -615,6 +755,11 @@ export default function WargaPage({ user }: { user: User }) {
       if (res && res.success === false) {
         throw new Error(res.message || 'Gagal menyimpan data warga');
       }
+      if (!selectedWarga) {
+        try {
+          localStorage.removeItem('rt_draft_warga_new');
+        } catch {}
+      }
       setIsModalOpen(false);
       showToast('success', selectedWarga ? 'Data warga berhasil diperbarui.' : 'Data warga baru berhasil ditambahkan.');
       loadWarga();
@@ -663,6 +808,9 @@ export default function WargaPage({ user }: { user: User }) {
       if (res && res.success === false) {
         throw new Error(res.message || 'Gagal menyimpan data anggota');
       }
+      try {
+        localStorage.removeItem('rt_draft_warga_new');
+      } catch {}
       setFormData(prev => ({
         ...prev,
         NAMA_LENGKAP: '',
@@ -738,15 +886,19 @@ export default function WargaPage({ user }: { user: User }) {
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as any[][];
         
         const parsedWarga = parseWargaRows(rows);
-        const { skippedCount } = getLastCsvImportStats();
+        const { skippedCount, skipReasons } = getLastCsvImportStats();
         if (parsedWarga.length === 0) {
-          setImportErrorMessage('Tidak ada baris data warga yang valid ditemukan dalam file. Pastikan data tidak kosong dan memiliki kolom NIK 16 digit serta NAMA LENGKAP.');
+          const reasonHint = skipReasons.length > 0 ? ` Alasan contoh: ${skipReasons.slice(0, 3).join('; ')}` : '';
+          setImportErrorMessage(`Tidak ada baris data warga yang valid ditemukan dalam file. Pastikan memiliki kolom NIK 16 digit serta NAMA LENGKAP.${reasonHint}`);
+          setImportSkippedCount(skippedCount);
+          setImportSkipReasons(skipReasons || []);
           setIsImportModalOpen(true);
           return;
         }
 
         const kkSet = new Set(parsedWarga.map(w => w.NOMOR_KK).filter(Boolean));
         setImportSkippedCount(skippedCount);
+        setImportSkipReasons(skipReasons || []);
         setImportPreview({
           fileName: file.name,
           items: parsedWarga,
@@ -882,7 +1034,7 @@ export default function WargaPage({ user }: { user: User }) {
           </div>
           <button
             type="button"
-            onClick={loadWarga}
+            onClick={() => loadWarga()}
             className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider shrink-0 cursor-pointer"
           >
             Coba Lagi
@@ -1341,7 +1493,7 @@ export default function WargaPage({ user }: { user: User }) {
                   {
                     NOMOR_KK: '3201010101010001',
                     NIK: '3201010101010010',
-                    NAMA_LENGKAP: 'BUDI SANTOSO',
+                    NAMA_LENGKAP: 'AHMAD FAUZI',
                     TEMPAT_LAHIR: 'JAKARTA',
                     TANGGAL_LAHIR: '1985-05-20',
                     JENIS_KELAMIN: 'Laki-laki',
@@ -1477,7 +1629,17 @@ export default function WargaPage({ user }: { user: User }) {
               <button 
                 onClick={() => {
                   setSelectedWarga(null);
-                  setFormData(INITIAL_WARGA);
+                  let restored = INITIAL_WARGA;
+                  try {
+                    const saved = localStorage.getItem('rt_draft_warga_new');
+                    if (saved) {
+                      const parsed = JSON.parse(saved);
+                      if (parsed && typeof parsed === 'object') {
+                        restored = { ...INITIAL_WARGA, ...parsed };
+                      }
+                    }
+                  } catch {}
+                  setFormData(restored);
                   setErrors({});
                   setIsModalOpen(true);
                 }}
@@ -2089,7 +2251,7 @@ export default function WargaPage({ user }: { user: User }) {
               animate={{ opacity: 1 }} 
               exit={{ opacity: 0 }}
               transition={{ duration: 0.22, ease: "easeOut" }}
-              onClick={() => !saving && setIsModalOpen(false)}
+              onClick={() => !saving && closeWargaModal()}
               className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
             />
             <motion.div 
@@ -2111,7 +2273,7 @@ export default function WargaPage({ user }: { user: User }) {
                 </div>
                 {!saving && (
                   <button 
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={closeWargaModal}
                     className="p-2 bg-brand-sidebar-hover text-brand-sidebar-text rounded-lg hover:bg-brand-hover transition-colors"
                   >
                     <X size={20} />
@@ -2592,14 +2754,28 @@ export default function WargaPage({ user }: { user: User }) {
 
               {/* Footer Actions */}
               <div className="p-6 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-4 bg-slate-50">
-                <div />
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                  {selectedWarga ? (
+                    <>
+                      {autoSaveStatus === 'saving' && <Loader2 size={14} className="animate-spin text-amber-600 shrink-0" />}
+                      {autoSaveStatus === 'saved' && <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />}
+                      {autoSaveStatus === 'error' && <AlertCircle size={14} className="text-rose-600 shrink-0" />}
+                      <span>{autoSaveHint || 'Perubahan valid tersimpan otomatis'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                      <span>Draf formulir warga tersimpan otomatis</span>
+                    </>
+                  )}
+                </div>
                 <div className="flex gap-3 w-full sm:w-auto justify-end">
                   <button 
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={closeWargaModal}
                     disabled={saving}
                     className="px-6 py-2.5 rounded-lg border border-slate-200 text-slate-600 font-bold uppercase tracking-widest text-[10px] hover:bg-slate-100 transition-colors disabled:opacity-50"
                   >
-                    Batal
+                    {selectedWarga ? 'Tutup' : 'Batal'}
                   </button>
                   <button 
                     onClick={handleSave}
@@ -2731,9 +2907,21 @@ export default function WargaPage({ user }: { user: User }) {
                     </span>
                   </div>
                   {importSkippedCount > 0 && (
-                    <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
-                      <AlertTriangle size={14} className="text-amber-600 shrink-0" />
-                      <span>{importSkippedCount} baris dilewati otomatis karena Nama Lengkap kosong atau NIK bukan 16 digit angka.</span>
+                    <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs space-y-1">
+                      <div className="font-semibold flex items-center gap-2">
+                        <AlertTriangle size={14} className="text-amber-600 shrink-0" />
+                        <span>{importSkippedCount} baris dilewati otomatis karena tidak memenuhi format data warga.</span>
+                      </div>
+                      {importSkipReasons.length > 0 && (
+                        <ul className="list-disc list-inside text-[11px] text-amber-900/90 pl-5 space-y-0.5">
+                          {importSkipReasons.slice(0, 5).map((reason, rIdx) => (
+                            <li key={rIdx}>{reason}</li>
+                          ))}
+                          {importSkipReasons.length > 5 && (
+                            <li className="italic">...dan {importSkipReasons.length - 5} baris lainnya</li>
+                          )}
+                        </ul>
+                      )}
                     </div>
                   )}
 

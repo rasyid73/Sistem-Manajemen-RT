@@ -35,7 +35,7 @@ import {
   Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Warga, User } from '../types';
+import { Warga, User, Setting } from '../types';
 import { api } from '../services/api';
 import { 
   formatIndonesianPhone, 
@@ -45,6 +45,7 @@ import {
   getWhatsAppTargetLabel,
   formatPhoneDisplay 
 } from '../utils/phoneHelper';
+import { getTimeBasedGreeting } from '../utils/whatsappGreeting';
 import { cn } from '../lib/utils';
 
 interface WhatsAppBroadcastProps {
@@ -59,7 +60,7 @@ const TEMPLATE_PRESETS = [
     tag: 'Kebersihan',
     kegiatan: 'Kerja Bakti Bersih Lingkungan',
     text: `*PEMBERITAHUAN {kegiatan} WARGA RT {rt} / RW {rw}*\n\n` +
-          `Kepada Yth. Bapak/Ibu *{nama}*,\n\n` +
+          `{sapaan_waktu} Bapak/Ibu *{nama}*,\n\n` +
           `Dalam rangka menjaga kebersihan, kesehatan, dan kenyamanan lingkungan bersama, Pengurus RT mengundang seluruh warga untuk mengikuti *{kegiatan}* yang akan dilaksanakan pada:\n\n` +
           `🗓 *Hari / Tanggal:* Minggu ini ({tanggal})\n` +
           `⏰ *Pukul:* {jam_kegiatan}\n` +
@@ -156,6 +157,7 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
   const [kontakPengurus, setKontakPengurus] = useState<string>('');
   const [defaultRT, setDefaultRT] = useState<string>('004');
   const [defaultRW, setDefaultRW] = useState<string>('003');
+  const [waSettings, setWaSettings] = useState<Partial<Setting> | null>(null);
   const [wargaError, setWargaError] = useState<string | null>(null);
   const [showVariableParams, setShowVariableParams] = useState<boolean>(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -173,6 +175,7 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
 
         if (Array.isArray(settingsRes) && settingsRes[0]) {
           const s = settingsRes[0];
+          setWaSettings(s);
           if (s.RT) setDefaultRT(String(s.RT));
           if (s.RW) setDefaultRW(String(s.RW));
           if (s.REKENING_RT) setRekeningRT(String(s.REKENING_RT));
@@ -355,28 +358,34 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
     const jam = jamKegiatan.trim() || '08.00 WIB s/d selesai';
     const rekening = rekeningRT.trim() || 'Hubungi Bendahara RT';
     const kontak = kontakPengurus.trim() || 'Pengurus RT';
+    const sapaanWaktu =
+      waSettings?.WA_AUTO_GREETING_ENABLED === false
+        ? 'Halo'
+        : getTimeBasedGreeting(waSettings);
 
     return messageContent
-      .replace(/{nama_warga}/gi, name)
-      .replace(/{nama}/gi, name)
-      .replace(/{nominal_iuran}/gi, nominal)
-      .replace(/{nominal}/gi, nominal)
-      .replace(/{periode_iuran}/gi, periode)
-      .replace(/{bulan}/gi, periode)
-      .replace(/{nama_kegiatan}/gi, kegiatan)
-      .replace(/{kegiatan}/gi, kegiatan)
-      .replace(/{tanggal}/gi, todayStr)
-      .replace(/{jam_kegiatan}/gi, jam)
-      .replace(/{waktu}/gi, jam)
-      .replace(/{lokasi}/gi, lokasi)
-      .replace(/{rekening_rt}/gi, rekening)
-      .replace(/{rekening}/gi, rekening)
-      .replace(/{kontak_pengurus}/gi, kontak)
-      .replace(/{rt}/gi, rt)
-      .replace(/{rw}/gi, rw)
-      .replace(/{alamat}/gi, alamat)
-      .replace(/{status_warga}/gi, statusWarga)
-      .replace(/{nik}/gi, maskedNik);
+      .replace(/{sapaan_waktu}/gi, () => sapaanWaktu)
+      .replace(/{sapaan}/gi, () => sapaanWaktu)
+      .replace(/{nama_warga}/gi, () => name)
+      .replace(/{nama}/gi, () => name)
+      .replace(/{nominal_iuran}/gi, () => nominal)
+      .replace(/{nominal}/gi, () => nominal)
+      .replace(/{periode_iuran}/gi, () => periode)
+      .replace(/{bulan}/gi, () => periode)
+      .replace(/{nama_kegiatan}/gi, () => kegiatan)
+      .replace(/{kegiatan}/gi, () => kegiatan)
+      .replace(/{tanggal}/gi, () => todayStr)
+      .replace(/{jam_kegiatan}/gi, () => jam)
+      .replace(/{waktu}/gi, () => jam)
+      .replace(/{lokasi}/gi, () => lokasi)
+      .replace(/{rekening_rt}/gi, () => rekening)
+      .replace(/{rekening}/gi, () => rekening)
+      .replace(/{kontak_pengurus}/gi, () => kontak)
+      .replace(/{rt}/gi, () => rt)
+      .replace(/{rw}/gi, () => rw)
+      .replace(/{alamat}/gi, () => alamat)
+      .replace(/{status_warga}/gi, () => statusWarga)
+      .replace(/{nik}/gi, () => maskedNik);
   };
 
   const handleSendSingleViaWeb = (w: Warga) => {
@@ -449,7 +458,7 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
       if (found) return found;
     }
     return selectedEligibleWarga[0] || filteredWarga[0] || {
-      NAMA_LENGKAP: 'Bpk. Budi Santoso',
+      NAMA_LENGKAP: 'Bpk. Ahmad Fauzi',
       RT: '04',
       RW: '03'
     };
@@ -457,7 +466,7 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
 
   const previewMessage = useMemo(() => {
     return getPersonalizedMessageForWarga(sampleRecipient);
-  }, [messageContent, sampleRecipient, namaKegiatan, messageTitle, nominalIuran, periodeIuran, lokasiKegiatan, jamKegiatan, rekeningRT, kontakPengurus]);
+  }, [messageContent, sampleRecipient, namaKegiatan, messageTitle, nominalIuran, periodeIuran, lokasiKegiatan, jamKegiatan, rekeningRT, kontakPengurus, waSettings]);
 
   return (
     <div className="space-y-6">
@@ -804,7 +813,8 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
                 >
                   <option value="">➕ Pilih Variabel Dinamis dari Dropdown...</option>
                   <optgroup label="👤 Data Warga Penerima">
-                    <option value="{nama_warga}">&#123;nama_warga&#125; — Nama Lengkap Warga (cth: Bpk. Budi Santoso)</option>
+                    <option value="{sapaan_waktu}">&#123;sapaan_waktu&#125; — Sapaan Otomatis Pagi/Siang/Sore/Malam (WIB)</option>
+                    <option value="{nama_warga}">&#123;nama_warga&#125; — Nama Lengkap Warga (cth: Bpk. Ahmad Fauzi)</option>
                     <option value="{rt}">&#123;rt&#125; — Nomor RT Warga (cth: 04)</option>
                     <option value="{rw}">&#123;rw&#125; — Nomor RW Warga (cth: 03)</option>
                     <option value="{alamat}">&#123;alamat&#125; — Alamat Rumah Warga</option>
@@ -834,6 +844,14 @@ export default function WhatsAppBroadcast({ user, initialDraft, onBroadcastSucce
                   Variable Picker (Klik untuk Menyisipkan Tag Otomatis):
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleInsertTag('{sapaan_waktu}')}
+                    className="px-2.5 py-1.5 bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-300 rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 active:scale-95 cursor-pointer"
+                    title="Sisipkan {sapaan_waktu} - Sapaan Otomatis Pagi/Siang/Sore/Malam"
+                  >
+                    <span className="text-sky-600 font-mono font-black">+</span> &#123;sapaan_waktu&#125;
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleInsertTag('{nama}')}

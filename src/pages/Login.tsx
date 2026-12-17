@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Lock,
   User as UserIcon,
   Loader2,
-  Home,
   Eye,
   EyeOff,
   UserPlus,
@@ -18,6 +17,7 @@ import {
 import { api } from '../services/api';
 import { User } from '../types';
 import { cn } from '../lib/utils';
+import { normalizeThemeId } from '../utils/themeHelper';
 
 interface LoginProps {
   onLogin: (user: User) => void;
@@ -26,6 +26,11 @@ interface LoginProps {
 }
 
 export default function Login({ onLogin, initialNeedsAdminSetup = false, sessionNotice = null }: LoginProps) {
+  useEffect(() => {
+    const saved = localStorage.getItem('rt_theme');
+    document.documentElement.setAttribute('data-theme', normalizeThemeId(saved));
+  }, []);
+
   const [activeTab, setActiveTab] = useState<'login' | 'register'>('login');
   const [needsAdminSetup, setNeedsAdminSetup] = useState(initialNeedsAdminSetup);
 
@@ -159,8 +164,8 @@ export default function Login({ onLogin, initialNeedsAdminSetup = false, session
       return;
     }
 
-    if (registerType === 'warga' && !/^\d{12,16}$/.test(nikOrUser)) {
-      setRegisterError('Format NIK warga harus berupa angka 12 hingga 16 digit.');
+    if (registerType === 'warga' && !/^\d{16}$/.test(nikOrUser)) {
+      setRegisterError('NIK warga harus terdiri dari tepat 16 digit angka sesuai KTP.');
       return;
     }
 
@@ -201,10 +206,11 @@ export default function Login({ onLogin, initialNeedsAdminSetup = false, session
   };
 
   return (
-    <div className="min-h-screen bg-slate-100/70 flex items-center justify-center p-4 relative overflow-hidden py-12">
-      <div className="absolute top-0 left-0 w-full h-full pointer-events-none opacity-[0.03]">
-        <div className="absolute top-10 left-10 w-64 h-64 border-[40px] border-emerald-950 rotate-12"></div>
-        <div className="absolute bottom-20 right-20 w-96 h-96 border-[60px] border-emerald-950 -rotate-12"></div>
+    <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden py-12">
+      <div className="absolute top-0 left-0 w-full h-1.5 bg-brand-banner-gradient" />
+      <div className="absolute top-0 left-0 w-full h-full pointer-events-none opacity-[0.04]">
+        <div className="absolute top-10 left-10 w-64 h-64 border-[40px] border-brand-primary rotate-12"></div>
+        <div className="absolute bottom-20 right-20 w-96 h-96 border-[60px] border-brand-sidebar -rotate-12"></div>
       </div>
 
       <motion.div
@@ -215,12 +221,16 @@ export default function Login({ onLogin, initialNeedsAdminSetup = false, session
       >
         <div className="p-8 pb-6 bg-gradient-to-b from-slate-50/80 to-white border-b border-slate-100 flex flex-col items-center text-center">
           <motion.div
-            initial={{ scale: 0.8, rotate: -10 }}
-            animate={{ scale: 1, rotate: 0 }}
-            transition={{ delay: 0.1, type: 'spring', stiffness: 200 }}
-            className="w-14 h-14 bg-emerald-900 rounded-xl flex items-center justify-center text-white mb-3 shadow-lg shadow-emerald-900/20"
+            initial={{ scale: 0.9, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            transition={{ delay: 0.1, duration: 0.25 }}
+            className="w-16 h-20 flex items-center justify-center mb-3"
           >
-            <Home size={28} strokeWidth={1.75} />
+            <img
+              src="/assets/aistudio/logo_baru_bna_3d34c31c.png"
+              alt="Logo Resmi Kabupaten Banjarnegara"
+              className="w-full h-full object-contain"
+            />
           </motion.div>
 
           <h1 className="text-xl font-bold text-slate-800 tracking-tight">

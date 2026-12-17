@@ -25,7 +25,6 @@ import {
   CreditCard,
   AlertCircle,
   Image as ImageIcon,
-  RotateCcw,
   Calendar,
   MapPin,
   Building2,
@@ -71,33 +70,45 @@ export default function SuratPage({ user }: { user: User }) {
     }
   });
 
-  const [formData, setFormData] = useState({
-    WARGA_ID: '',
-    JENIS_SURAT: 'Surat Keterangan Pengantar',
-    NAMA_PEMOHON: user.ROLE === 'warga' ? user.NAMA : '',
-    NIK: '',
-    NOMOR_KK: '',
-    TEMPAT_LAHIR: '',
-    TANGGAL_LAHIR: '',
-    JENIS_KELAMIN: 'Laki-laki',
-    KEWARGANEGARAAN: 'WNI',
-    AGAMA: 'Islam',
-    STATUS_PERKAWINAN: 'Kawin',
-    PEKERJAAN: '',
-    ALAMAT: '',
-    RT: '',
-    RW: '',
-    KELURAHAN_DESA: '',
-    KECAMATAN: '',
-    KABUPATEN_KOTA: '',
-    NO_WA: '',
-    KEPERLUAN: '',
-    BERLAKU_MULAI: getLocalDateYMD(),
-    BERLAKU_SAMPAI: getLocalOffsetDateYMD(30),
-    KETERANGAN_LAIN: 'Surat pengantar ini diberikan untuk melengkapi berkas administrasi.',
-    KETERANGAN_TAMBAHAN: '',
-    DOKUMEN_PENDUKUNG: '',
-    DOKUMEN_NAMA: ''
+  const [formData, setFormData] = useState(() => {
+    const base = {
+      WARGA_ID: '',
+      JENIS_SURAT: 'Surat Keterangan Pengantar',
+      NAMA_PEMOHON: user.ROLE === 'warga' ? user.NAMA : '',
+      NIK: '',
+      NOMOR_KK: '',
+      TEMPAT_LAHIR: '',
+      TANGGAL_LAHIR: '',
+      JENIS_KELAMIN: 'Laki-laki',
+      KEWARGANEGARAAN: 'WNI',
+      AGAMA: 'Islam',
+      STATUS_PERKAWINAN: 'Kawin',
+      PEKERJAAN: '',
+      ALAMAT: '',
+      RT: '',
+      RW: '',
+      KELURAHAN_DESA: '',
+      KECAMATAN: '',
+      KABUPATEN_KOTA: '',
+      NO_WA: '',
+      KEPERLUAN: '',
+      BERLAKU_MULAI: getLocalDateYMD(),
+      BERLAKU_SAMPAI: getLocalOffsetDateYMD(30),
+      KETERANGAN_LAIN: 'Surat pengantar ini diberikan untuk melengkapi berkas administrasi.',
+      KETERANGAN_TAMBAHAN: '',
+      DOKUMEN_PENDUKUNG: '',
+      DOKUMEN_NAMA: ''
+    };
+    try {
+      const saved = localStorage.getItem('rt_draft_surat_new');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return { ...base, ...parsed };
+        }
+      }
+    } catch {}
+    return base;
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -113,6 +124,23 @@ export default function SuratPage({ user }: { user: User }) {
   useEffect(() => {
     loadInitialData();
   }, []);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('rt_draft_surat_new', JSON.stringify(formData));
+      } catch {
+        try {
+          localStorage.setItem(
+            'rt_draft_surat_new',
+            JSON.stringify({ ...formData, DOKUMEN_PENDUKUNG: '', DOKUMEN_NAMA: '' })
+          );
+        } catch {}
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [formData, isModalOpen]);
 
   // Autofill warga pemohon if logged-in as warga
   useEffect(() => {
@@ -263,17 +291,6 @@ export default function SuratPage({ user }: { user: User }) {
     }
   };
 
-  const handleResetLogo = () => {
-    setKopLogo('');
-    try {
-      localStorage.removeItem('rt_kop_surat_logo');
-    } catch {}
-    if (canManageStatus) {
-      api.fetch('updateSettings', { LOGO_KOP_SURAT: '' }).catch(() => {});
-    }
-    showToast('success', 'Logo dikembalikan ke lambang standar.');
-  };
-
   const handleDocUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -370,6 +387,9 @@ export default function SuratPage({ user }: { user: User }) {
         throw new Error(res.message || 'Gagal mengajukan surat');
       }
 
+      try {
+        localStorage.removeItem('rt_draft_surat_new');
+      } catch {}
       setIsModalOpen(false);
       setFormData({
         WARGA_ID: '',
@@ -1357,15 +1377,20 @@ export default function SuratPage({ user }: { user: User }) {
               </div>
 
               {/* Footer Buttons */}
-              <div className="p-4 md:p-6 bg-slate-50 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-end gap-3 shrink-0">
-                <button 
-                  id="btn-batal-surat"
-                  disabled={saving}
-                  onClick={() => setIsModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs uppercase tracking-wider hover:bg-white disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  Batal
-                </button>
+              <div className="p-4 md:p-6 bg-slate-50 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
+                <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1.5 mr-auto">
+                  <CheckCircle2 size={13} className="shrink-0" />
+                  Draf pengajuan otomatis tersimpan
+                </span>
+                <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto justify-end">
+                  <button 
+                    id="btn-batal-surat"
+                    disabled={saving}
+                    onClick={() => setIsModalOpen(false)}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs uppercase tracking-wider hover:bg-white disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    Batal
+                  </button>
 
                 <button 
                   id="btn-ajukan-surat"
@@ -1385,6 +1410,7 @@ export default function SuratPage({ user }: { user: User }) {
                     </>
                   )}
                 </button>
+                </div>
               </div>
             </motion.div>
           </div>
@@ -1496,17 +1522,6 @@ export default function SuratPage({ user }: { user: User }) {
                         <ImageIcon size={15} />
                         <span>Ganti Logo</span>
                       </button>
-                      {kopLogo && (
-                        <button 
-                          type="button"
-                          onClick={handleResetLogo}
-                          className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-200 font-bold text-xs uppercase cursor-pointer"
-                          title="Kembalikan ke lambang daerah standar Banjarnegara"
-                        >
-                          <RotateCcw size={15} />
-                          <span>Reset Logo</span>
-                        </button>
-                      )}
                     </>
                   )}
 

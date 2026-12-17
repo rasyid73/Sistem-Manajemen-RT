@@ -33,10 +33,11 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { Link, useSearchParams, useLocation } from 'react-router-dom';
 import { cn } from '../lib/utils';
-import { User, WhatsAppQueueStats, Warga } from '../types';
+import { User, WhatsAppQueueStats, Warga, Setting } from '../types';
 import { api } from '../services/api';
 import { isMobileOrTablet, openWhatsAppWeb, formatIndonesianPhone, isValidIndonesianPhone } from '../utils/phoneHelper';
 import { validateFonnteToken, sanitizeFonnteToken } from '../utils/fonnteValidator';
+import { getTimeBasedGreeting } from '../utils/whatsappGreeting';
 import PanduanSetupWhatsApp from '../components/PanduanSetupWhatsApp';
 import WhatsAppBroadcast from '../components/WhatsAppBroadcast';
 import WhatsAppQueue from '../components/WhatsAppQueue';
@@ -260,13 +261,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
     `_Salam hangat,_\n*Pengurus RT*`
   );
 
-  const [rtSettings, setRtSettings] = useState<{
-    RT?: string;
-    RW?: string;
-    REKENING_RT?: string;
-    BENDAHARA?: string;
-    TARIF_IURAN?: Record<string, number>;
-  }>({});
+  const [rtSettings, setRtSettings] = useState<Partial<Setting>>({});
 
   useEffect(() => {
     api.fetch('getSettings')
@@ -274,6 +269,14 @@ export default function WhatsAppPage({ user }: { user: User }) {
         if (Array.isArray(res) && res[0]) setRtSettings(res[0]);
       })
       .catch(() => {});
+
+    const handleSettingsUpdated = (e: any) => {
+      if (e?.detail && typeof e.detail === 'object') {
+        setRtSettings((prev) => ({ ...prev, ...e.detail }));
+      }
+    };
+    window.addEventListener('rt_settings_updated', handleSettingsUpdated);
+    return () => window.removeEventListener('rt_settings_updated', handleSettingsUpdated);
   }, []);
 
   useEffect(() => {
@@ -320,7 +323,14 @@ export default function WhatsAppPage({ user }: { user: User }) {
       `Hubungi Bendahara RT (${rtSettings.BENDAHARA || 'Bendahara RT'})`;
     const recipientName = directRecipientName || 'Bapak/Ibu';
 
+    const sapaanWaktu =
+      rtSettings.WA_AUTO_GREETING_ENABLED === false
+        ? 'Halo'
+        : getTimeBasedGreeting(rtSettings);
+
     const finalMsg = directMessage
+      .replace(/\{sapaan_waktu\}/gi, sapaanWaktu)
+      .replace(/\{sapaan\}/gi, sapaanWaktu)
       .replace(/\{nama_warga\}/gi, recipientName)
       .replace(/\{nama\}/gi, recipientName)
       .replace(/\{bulan\}/gi, defaultBulan)
@@ -373,6 +383,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
   // REALTIME FONNTE DEVICE STATUS STATE
   const [deviceStatus, setDeviceStatus] = useState<{
     loading: boolean;
+    refreshing?: boolean;
     online: boolean;
     hasToken: boolean;
     status: 'online' | 'offline' | 'unconfigured' | 'error' | 'loading';
@@ -385,6 +396,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
     lastChecked?: Date;
   }>({
     loading: true,
+    refreshing: false,
     online: false,
     hasToken: true,
     status: 'loading',
@@ -392,9 +404,11 @@ export default function WhatsAppPage({ user }: { user: User }) {
   });
 
   const fetchDeviceStatus = async (manual = false) => {
-    if (manual) {
-      setDeviceStatus(prev => ({ ...prev, loading: true }));
-    }
+    setDeviceStatus(prev => ({
+      ...prev,
+      loading: prev.status === 'loading',
+      refreshing: manual || prev.status !== 'loading',
+    }));
     try {
       let token = '';
       try {
@@ -410,6 +424,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
       if (res && res.success) {
         setDeviceStatus({
           loading: false,
+          refreshing: false,
           online: !!res.online,
           hasToken: res.hasToken !== false,
           status: res.online ? 'online' : (res.hasToken === false ? 'unconfigured' : 'offline'),
@@ -424,6 +439,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
       } else {
         setDeviceStatus({
           loading: false,
+          refreshing: false,
           online: false,
           hasToken: res?.hasToken !== false,
           status: res?.hasToken === false ? 'unconfigured' : 'offline',
@@ -434,6 +450,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
     } catch (err: any) {
       setDeviceStatus({
         loading: false,
+        refreshing: false,
         online: false,
         hasToken: true,
         status: 'error',
@@ -446,9 +463,20 @@ export default function WhatsAppPage({ user }: { user: User }) {
   useEffect(() => {
     fetchDeviceStatus();
     const interval = setInterval(() => {
-      fetchDeviceStatus();
+      if (!document.hidden) {
+        fetchDeviceStatus();
+      }
     }, 25000);
-    return () => clearInterval(interval);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        fetchDeviceStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   // Sync tab with URL search parameter
@@ -457,22 +485,31 @@ export default function WhatsAppPage({ user }: { user: User }) {
     setSearchParams({ tab });
   };
 
-  // Poll queue stats for notification badges
+  // Poll queue stats for notification badges (skip while Queue tab is active since WhatsAppQueue reports live stats)
   useEffect(() => {
+    if (activeTab === 'queue') return;
     async function loadStats() {
+      if (document.hidden) return;
       try {
         const res = await api.getWhatsAppQueue();
         if (res.success && res.stats) {
           setQueueStats(res.stats);
         }
-      } catch (e) {
+      } catch {
         // silent
       }
     }
     loadStats();
     const timer = setInterval(loadStats, 5000);
-    return () => clearInterval(timer);
-  }, []);
+    const handleVisibility = () => {
+      if (!document.hidden) loadStats();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [activeTab]);
 
   const handleQuickTest = async () => {
     const trimmedInput = testTokenInput.trim();
@@ -521,36 +558,59 @@ export default function WhatsAppPage({ user }: { user: User }) {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {/* Header Status Pill */}
-          <div className={cn(
-            "flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all shadow-2xs",
-            deviceStatus.loading
-              ? "bg-slate-50 text-slate-600 border-slate-200"
-              : deviceStatus.status === 'online'
-              ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-              : deviceStatus.status === 'unconfigured'
-              ? "bg-amber-50 text-amber-700 border-amber-300"
-              : "bg-rose-50 text-rose-700 border-rose-300"
-          )}>
-            <div className={cn(
-              "w-2 h-2 rounded-full",
-              deviceStatus.loading 
-                ? "bg-slate-400 animate-pulse"
-                : deviceStatus.status === 'online' 
-                ? "bg-emerald-500 animate-ping" 
-                : deviceStatus.status === 'unconfigured'
-                ? "bg-amber-500"
-                : "bg-rose-500 animate-pulse"
-            )} />
-            <span className="text-[10px] font-black uppercase tracking-widest">
-              {deviceStatus.loading 
-                ? 'Fonnte: Memeriksa...' 
+          <motion.div
+            layout
+            transition={{ layout: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
+            className={cn(
+              "flex items-center gap-2 px-3 py-1.5 rounded-full border transition-colors duration-500 ease-out shadow-2xs overflow-hidden",
+              deviceStatus.loading
+                ? "bg-slate-50 text-slate-600 border-slate-200"
                 : deviceStatus.status === 'online'
-                ? 'Fonnte: Online'
+                ? "bg-emerald-50 text-emerald-700 border-emerald-300"
                 : deviceStatus.status === 'unconfigured'
-                ? 'Fonnte: Belum Diatur'
-                : 'Fonnte: Offline'}
-            </span>
-          </div>
+                ? "bg-amber-50 text-amber-700 border-amber-300"
+                : "bg-rose-50 text-rose-700 border-rose-300"
+            )}
+          >
+            <motion.div
+              animate={{
+                scale: deviceStatus.status === 'online' ? [1, 1.25, 1] : 1,
+              }}
+              transition={{
+                duration: 2,
+                repeat: deviceStatus.status === 'online' ? Infinity : 0,
+                ease: 'easeInOut',
+              }}
+              className={cn(
+                "w-2 h-2 rounded-full transition-colors duration-500",
+                deviceStatus.loading
+                  ? "bg-slate-400"
+                  : deviceStatus.status === 'online'
+                  ? "bg-emerald-500"
+                  : deviceStatus.status === 'unconfigured'
+                  ? "bg-amber-500"
+                  : "bg-rose-500"
+              )}
+            />
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={deviceStatus.loading ? 'loading' : deviceStatus.status}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="text-[10px] font-black uppercase tracking-widest inline-block"
+              >
+                {deviceStatus.loading
+                  ? 'Fonnte: Memeriksa...'
+                  : deviceStatus.status === 'online'
+                  ? 'Fonnte: Online'
+                  : deviceStatus.status === 'unconfigured'
+                  ? 'Fonnte: Belum Diatur'
+                  : 'Fonnte: Offline'}
+              </motion.span>
+            </AnimatePresence>
+          </motion.div>
 
           <button
             onClick={() => setIsDirectSendModalOpen(true)}
@@ -590,296 +650,372 @@ export default function WhatsAppPage({ user }: { user: User }) {
       </div>
 
       {/* VISUAL INDIKATOR STATUS TERKINI API FONNTE (ONLINE / OFFLINE) */}
-      <div className={cn(
-        "rounded-2xl border-2 p-5 transition-all shadow-sm relative overflow-hidden",
-        deviceStatus.loading
-          ? "bg-slate-50 border-slate-200"
-          : deviceStatus.status === 'online'
-          ? "bg-gradient-to-r from-emerald-50 via-teal-50/40 to-white border-emerald-500/80 shadow-emerald-500/10"
-          : deviceStatus.status === 'unconfigured'
-          ? "bg-gradient-to-r from-amber-50 via-yellow-50/40 to-white border-amber-500/80 shadow-amber-500/10"
-          : "bg-gradient-to-r from-rose-50 via-red-50/40 to-white border-rose-500/80 shadow-rose-500/10"
-      )}>
-        {deviceStatus.loading ? (
-          <div className="flex items-center justify-between gap-4 py-1">
-            <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-slate-200/80 flex items-center justify-center text-slate-500 animate-spin">
-                <Loader2 size={22} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-wider">
-                    Memeriksa Koneksi
-                  </span>
+      <motion.div
+        layout
+        transition={{ layout: { duration: 0.42, ease: [0.22, 1, 0.36, 1] } }}
+        className={cn(
+          "rounded-2xl border-2 p-5 transition-[background-color,border-color,box-shadow] duration-500 ease-out shadow-sm relative overflow-hidden",
+          deviceStatus.loading
+            ? "bg-slate-50 border-slate-200"
+            : deviceStatus.status === 'online'
+            ? "bg-gradient-to-r from-emerald-50 via-teal-50/40 to-white border-emerald-500/80 shadow-emerald-500/10"
+            : deviceStatus.status === 'unconfigured'
+            ? "bg-gradient-to-r from-amber-50 via-yellow-50/40 to-white border-amber-500/80 shadow-amber-500/10"
+            : "bg-gradient-to-r from-rose-50 via-red-50/40 to-white border-rose-500/80 shadow-rose-500/10"
+        )}
+      >
+        <AnimatePresence mode="wait" initial={false}>
+          {deviceStatus.loading ? (
+            <motion.div
+              key="fonnte-status-loading"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              className="flex items-center justify-between gap-4 py-1"
+            >
+              <div className="flex items-center gap-3.5">
+                <div className="w-11 h-11 rounded-xl bg-slate-200/80 flex items-center justify-center text-slate-500 animate-spin">
+                  <Loader2 size={22} />
                 </div>
-                <h4 className="text-sm font-bold text-slate-800 mt-1">
-                  Menghubungi server Fonnte untuk mengambil status perangkat terkini...
-                </h4>
-              </div>
-            </div>
-            <div className="hidden sm:block text-xs font-medium text-slate-400">
-              Sinkronisasi status...
-            </div>
-          </div>
-        ) : deviceStatus.status === 'online' ? (
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="relative shrink-0">
-                <span className="animate-ping absolute -inset-1 rounded-2xl bg-emerald-400 opacity-40"></span>
-                <div className="relative w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-md">
-                  <Wifi size={24} className="stroke-[2.5]" />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
-                    <span className="w-2 h-2 rounded-full bg-white animate-ping"></span>
-                    STATUS: ONLINE
-                  </span>
-                  <span className="text-xs font-bold text-emerald-800 bg-emerald-100/70 px-2.5 py-0.5 rounded-full">
-                    Terhubung & Siap Mengirim
-                  </span>
-                  {deviceStatus.lastChecked && (
-                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                      <Clock size={11} />
-                      Dicek {deviceStatus.lastChecked.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-wider">
+                      Memeriksa Koneksi
                     </span>
-                  )}
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-800 mt-1">
+                    Menghubungi server Fonnte untuk mengambil status perangkat terkini...
+                  </h4>
                 </div>
+              </div>
+              <div className="hidden sm:block text-xs font-medium text-slate-400">
+                Sinkronisasi status...
+              </div>
+            </motion.div>
+          ) : deviceStatus.status === 'online' ? (
+            <motion.div
+              key="fonnte-status-online"
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.99 }}
+              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            >
+              <div className="flex items-start sm:items-center gap-3.5">
+                <motion.div
+                  initial={{ scale: 0.85, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                  className="relative shrink-0"
+                >
+                  <motion.span
+                    animate={{ scale: [1, 1.18, 1], opacity: [0.35, 0.1, 0.35] }}
+                    transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}
+                    className="absolute -inset-1 rounded-2xl bg-emerald-400"
+                  />
+                  <div className="relative w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-md transition-colors duration-500">
+                    <Wifi size={24} className="stroke-[2.5]" />
+                  </div>
+                </motion.div>
 
-                <h4 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <span>{deviceStatus.name || 'Perangkat WhatsApp RT'}</span>
-                  {deviceStatus.device && (
-                    <span className="text-xs font-bold text-slate-600 bg-white/80 border border-emerald-200 px-2 py-0.5 rounded-md font-mono">
-                      {deviceStatus.device}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
+                      <motion.span
+                        animate={{ scale: [1, 1.35, 1], opacity: [1, 0.5, 1] }}
+                        transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                        className="w-2 h-2 rounded-full bg-white"
+                      />
+                      STATUS: ONLINE
                     </span>
-                  )}
-                </h4>
-
-                <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                  {deviceStatus.message || 'Gateway Fonnte aktif. Notifikasi pesan warga, pengumuman, dan bot mandiri berjalan normal.'}
-                </p>
-
-                {/* Additional Device Metadata */}
-                {(deviceStatus.quota || deviceStatus.package || deviceStatus.expired) && (
-                  <div className="flex items-center gap-2 pt-1 flex-wrap text-[11px]">
-                    {deviceStatus.package && (
-                      <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-slate-700">
-                        Paket: {deviceStatus.package}
-                      </span>
-                    )}
-                    {deviceStatus.quota && (
-                      <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-emerald-700">
-                        Sisa Kuota: {deviceStatus.quota}
-                      </span>
-                    )}
-                    {deviceStatus.expired && (
-                      <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-slate-600">
-                        Masa Aktif: {deviceStatus.expired}
+                    <span className="text-xs font-bold text-emerald-800 bg-emerald-100/70 px-2.5 py-0.5 rounded-full">
+                      Terhubung & Siap Mengirim
+                    </span>
+                    {deviceStatus.lastChecked && (
+                      <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                        <Clock size={11} />
+                        Dicek {deviceStatus.lastChecked.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB
                       </span>
                     )}
                   </div>
-                )}
-              </div>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-emerald-100">
-              <button
-                onClick={() => fetchDeviceStatus(true)}
-                disabled={deviceStatus.loading}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
-                title="Perbarui status dari server Fonnte sekarang"
-              >
-                <RotateCw size={13} className={cn(deviceStatus.loading && "animate-spin")} />
-                <span>Cek Ulang</span>
-              </button>
+                  <h4 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <span>{deviceStatus.name || 'Perangkat WhatsApp RT'}</span>
+                    {deviceStatus.device && (
+                      <span className="text-xs font-bold text-slate-600 bg-white/80 border border-emerald-200 px-2 py-0.5 rounded-md font-mono">
+                        {deviceStatus.device}
+                      </span>
+                    )}
+                  </h4>
 
-              <button
-                onClick={() => setIsTestModalOpen(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
-              >
-                <Zap size={14} />
-                <span>Tes Kirim Pesan</span>
-              </button>
-            </div>
-          </div>
-        ) : deviceStatus.status === 'unconfigured' ? (
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-md">
-                <AlertTriangle size={24} />
-              </div>
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    {deviceStatus.message || 'Gateway Fonnte aktif. Notifikasi pesan warga, pengumuman, dan bot mandiri berjalan normal.'}
+                  </p>
 
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
-                    <AlertTriangle size={12} />
-                    STATUS: BELUM DIKONFIGURASI
-                  </span>
-                  <span className="text-xs font-bold text-amber-800 bg-amber-100/70 px-2.5 py-0.5 rounded-full">
-                    Token Fonnte Kosong
-                  </span>
-                </div>
-
-                <h4 className="text-base font-bold text-slate-900">
-                  Token API Fonnte Belum Diisi
-                </h4>
-
-                <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                  Sistem memerlukan Token API dari Fonnte agar WhatsApp Bot dan Broadcast pesan dapat berfungsi. Silakan masukkan token Anda di menu Pengaturan.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-amber-100 flex-wrap">
-              <a
-                href="https://md.fonnte.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
-                title="Buka portal login Fonnte di tab baru"
-              >
-                <ExternalLink size={13} />
-                <span>Login to Fonnte</span>
-              </a>
-              <button
-                onClick={() => handleTabChange('panduan')}
-                className="px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
-              >
-                Panduan Setup
-              </button>
-              <Link
-                to="/pengaturan"
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs"
-              >
-                Isi Token di Pengaturan
-              </Link>
-            </div>
-          </div>
-        ) : (
-          /* OFFLINE / DISCONNECTED STATE */
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="relative shrink-0">
-                <span className="animate-ping absolute -inset-1 rounded-2xl bg-rose-400 opacity-40"></span>
-                <div className="relative w-12 h-12 rounded-xl bg-rose-600 text-white flex items-center justify-center shadow-md">
-                  <WifiOff size={24} className="stroke-[2.5]" />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
-                    <span className="w-2 h-2 rounded-full bg-white animate-ping"></span>
-                    STATUS: OFFLINE / TERPUTUS
-                  </span>
-                  <span className="text-xs font-bold text-rose-800 bg-rose-100/70 px-2.5 py-0.5 rounded-full">
-                    Scan QR Diperlukan
-                  </span>
-                  {deviceStatus.lastChecked && (
-                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
-                      <Clock size={11} />
-                      Dicek {deviceStatus.lastChecked.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB
-                    </span>
+                  {/* Additional Device Metadata */}
+                  {(deviceStatus.quota || deviceStatus.package || deviceStatus.expired) && (
+                    <div className="flex items-center gap-2 pt-1 flex-wrap text-[11px]">
+                      {deviceStatus.package && (
+                        <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-slate-700">
+                          Paket: {deviceStatus.package}
+                        </span>
+                      )}
+                      {deviceStatus.quota && (
+                        <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-emerald-700">
+                          Sisa Kuota: {deviceStatus.quota}
+                        </span>
+                      )}
+                      {deviceStatus.expired && (
+                        <span className="bg-white border border-slate-200 px-2 py-0.5 rounded font-bold text-slate-600">
+                          Masa Aktif: {deviceStatus.expired}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
-
-                <h4 className="text-base font-bold text-slate-900">
-                  Perangkat WhatsApp Belum Terhubung ke Fonnte
-                </h4>
-
-                <p className="text-xs text-rose-700 leading-relaxed font-medium">
-                  {deviceStatus.message || 'Koneksi perangkat terputus atau sesi WhatsApp berakhir. Harap login kembali ke Fonnte dan tautkan nomor WhatsApp via Scan QR.'}
-                </p>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-rose-100 flex-wrap">
-              <a
-                href="https://md.fonnte.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
-                title="Buka portal login Fonnte di tab baru untuk scan QR WhatsApp"
-              >
-                <ExternalLink size={14} />
-                <span>Login to Fonnte (Scan QR)</span>
-              </a>
+              <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-emerald-100">
+                <button
+                  onClick={() => fetchDeviceStatus(true)}
+                  disabled={Boolean(deviceStatus.refreshing)}
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer disabled:opacity-60"
+                  title="Perbarui status dari server Fonnte sekarang"
+                >
+                  <RotateCw size={13} className={cn(deviceStatus.refreshing && "animate-spin")} />
+                  <span>{deviceStatus.refreshing ? 'Memeriksa...' : 'Cek Ulang'}</span>
+                </button>
 
-              <button
-                onClick={() => fetchDeviceStatus(true)}
-                disabled={deviceStatus.loading}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
-                title="Cek kembali status Fonnte sekarang"
-              >
-                <RotateCw size={13} className={cn(deviceStatus.loading && "animate-spin")} />
-                <span>Cek Ulang</span>
-              </button>
+                <button
+                  onClick={() => setIsTestModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                >
+                  <Zap size={14} />
+                  <span>Tes Kirim Pesan</span>
+                </button>
+              </div>
+            </motion.div>
+          ) : deviceStatus.status === 'unconfigured' ? (
+            <motion.div
+              key="fonnte-status-unconfigured"
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.99 }}
+              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            >
+              <div className="flex items-start sm:items-center gap-3.5">
+                <motion.div
+                  initial={{ scale: 0.85, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                  className="w-12 h-12 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-md"
+                >
+                  <AlertTriangle size={24} />
+                </motion.div>
 
-              <button
-                onClick={() => handleTabChange('panduan')}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
-              >
-                <QrCode size={14} />
-                <span>Panduan Scan QR</span>
-              </button>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
+                      <AlertTriangle size={12} />
+                      STATUS: BELUM DIKONFIGURASI
+                    </span>
+                    <span className="text-xs font-bold text-amber-800 bg-amber-100/70 px-2.5 py-0.5 rounded-full">
+                      Token Fonnte Kosong
+                    </span>
+                  </div>
 
-              <Link
-                to="/pengaturan"
-                className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs"
-              >
-                Periksa Token
-              </Link>
-            </div>
-          </div>
-        )}
-      </div>
+                  <h4 className="text-base font-bold text-slate-900">
+                    Token API Fonnte Belum Diisi
+                  </h4>
+
+                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                    Sistem memerlukan Token API dari Fonnte agar WhatsApp Bot dan Broadcast pesan dapat berfungsi. Silakan masukkan token Anda di menu Pengaturan.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-amber-100 flex-wrap">
+                <a
+                  href="https://md.fonnte.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                  title="Buka portal login Fonnte di tab baru"
+                >
+                  <ExternalLink size={13} />
+                  <span>Login to Fonnte</span>
+                </a>
+                <button
+                  onClick={() => handleTabChange('panduan')}
+                  className="px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                >
+                  Panduan Setup
+                </button>
+                <Link
+                  to="/pengaturan"
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs"
+                >
+                  Isi Token di Pengaturan
+                </Link>
+              </div>
+            </motion.div>
+          ) : (
+            /* OFFLINE / DISCONNECTED STATE */
+            <motion.div
+              key="fonnte-status-offline"
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.99 }}
+              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            >
+              <div className="flex items-start sm:items-center gap-3.5">
+                <motion.div
+                  initial={{ scale: 0.85, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 280, damping: 22 }}
+                  className="relative shrink-0"
+                >
+                  <motion.span
+                    animate={{ scale: [1, 1.18, 1], opacity: [0.35, 0.1, 0.35] }}
+                    transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}
+                    className="absolute -inset-1 rounded-2xl bg-rose-400"
+                  />
+                  <div className="relative w-12 h-12 rounded-xl bg-rose-600 text-white flex items-center justify-center shadow-md transition-colors duration-500">
+                    <WifiOff size={24} className="stroke-[2.5]" />
+                  </div>
+                </motion.div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-600 text-white text-[11px] font-black tracking-widest uppercase shadow-xs">
+                      <motion.span
+                        animate={{ scale: [1, 1.35, 1], opacity: [1, 0.5, 1] }}
+                        transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                        className="w-2 h-2 rounded-full bg-white"
+                      />
+                      STATUS: OFFLINE / TERPUTUS
+                    </span>
+                    <span className="text-xs font-bold text-rose-800 bg-rose-100/70 px-2.5 py-0.5 rounded-full">
+                      Scan QR Diperlukan
+                    </span>
+                    {deviceStatus.lastChecked && (
+                      <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                        <Clock size={11} />
+                        Dicek {deviceStatus.lastChecked.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} WIB
+                      </span>
+                    )}
+                  </div>
+
+                  <h4 className="text-base font-bold text-slate-900">
+                    Perangkat WhatsApp Belum Terhubung ke Fonnte
+                  </h4>
+
+                  <p className="text-xs text-rose-700 leading-relaxed font-medium">
+                    {deviceStatus.message || 'Koneksi perangkat terputus atau sesi WhatsApp berakhir. Harap login kembali ke Fonnte dan tautkan nomor WhatsApp via Scan QR.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-rose-100 flex-wrap">
+                <a
+                  href="https://md.fonnte.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                  title="Buka portal login Fonnte di tab baru untuk scan QR WhatsApp"
+                >
+                  <ExternalLink size={14} />
+                  <span>Login to Fonnte (Scan QR)</span>
+                </a>
+
+                <button
+                  onClick={() => fetchDeviceStatus(true)}
+                  disabled={Boolean(deviceStatus.refreshing)}
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer disabled:opacity-60"
+                  title="Cek kembali status Fonnte sekarang"
+                >
+                  <RotateCw size={13} className={cn(deviceStatus.refreshing && "animate-spin")} />
+                  <span>{deviceStatus.refreshing ? 'Memeriksa...' : 'Cek Ulang'}</span>
+                </button>
+
+                <button
+                  onClick={() => handleTabChange('panduan')}
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                >
+                  <QrCode size={14} />
+                  <span>Panduan Scan QR</span>
+                </button>
+
+                <Link
+                  to="/pengaturan"
+                  className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-bold transition-all shadow-2xs"
+                >
+                  Periksa Token
+                </Link>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </motion.div>
 
       {/* OPSI PENGIRIMAN ALTERNATIF KETIKA FONNTE BELUM TERHUBUNG / KESULITAN KONEKSI */}
-      {deviceStatus.status !== 'online' && (
-        <div className="bg-gradient-to-r from-emerald-50 via-teal-50/50 to-white border-2 border-emerald-300 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm">
-          <div className="flex items-start gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
-              <MessageSquare size={22} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider">
-                  Solusi Alternatif Pengurus RT
-                </span>
-                <span className="text-xs font-bold text-emerald-800">
-                  {isMobileOrTablet() ? '📱 Terdeteksi: HP/Tablet (Aplikasi WhatsApp)' : '💻 Terdeteksi: Komputer/Laptop (WhatsApp Web)'}
-                </span>
+      <AnimatePresence initial={false}>
+        {deviceStatus.status !== 'online' && (
+          <motion.div
+            key="wa-fallback-banner"
+            initial={{ opacity: 0, height: 0, y: -6 }}
+            animate={{ opacity: 1, height: 'auto', y: 0 }}
+            exit={{ opacity: 0, height: 0, y: -6 }}
+            transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <div className="bg-gradient-to-r from-emerald-50 via-teal-50/50 to-white border-2 border-emerald-300 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-md">
+                  <MessageSquare size={22} />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider">
+                      Solusi Alternatif Pengurus RT
+                    </span>
+                    <span className="text-xs font-bold text-emerald-800">
+                      {isMobileOrTablet() ? '📱 Terdeteksi: HP/Tablet (Aplikasi WhatsApp)' : '💻 Terdeteksi: Komputer/Laptop (WhatsApp Web)'}
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 mt-1">
+                    Kesulitan Menghubungkan WhatsApp Bot & Fonnte?
+                  </h4>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                    Pengurus RT tetap dapat mengirim pesan broadcast ke warga secara langsung menggunakan 
+                    <strong> {isMobileOrTablet() ? 'Aplikasi WhatsApp di HP/Tablet' : 'WhatsApp Web di Komputer'}</strong> tanpa perlu menghubungkan atau scan QR Fonnte.
+                  </p>
+                </div>
               </div>
-              <h4 className="text-sm font-bold text-slate-900 mt-1">
-                Kesulitan Menghubungkan WhatsApp Bot & Fonnte?
-              </h4>
-              <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                Pengurus RT tetap dapat mengirim pesan broadcast ke warga secara langsung menggunakan 
-                <strong> {isMobileOrTablet() ? 'Aplikasi WhatsApp di HP/Tablet' : 'WhatsApp Web di Komputer'}</strong> tanpa perlu menghubungkan atau scan QR Fonnte.
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto shrink-0 flex-wrap">
-            <button
-              onClick={() => setIsDirectSendModalOpen(true)}
-              className="flex-1 md:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 shrink-0 cursor-pointer active:scale-95"
-            >
-              <MessageSquare size={15} />
-              <span>{isMobileOrTablet() ? 'Kirim Cepat via WA App' : 'Kirim Cepat via WA Web'}</span>
-            </button>
-            <button
-              onClick={() => handleTabChange('broadcast')}
-              className="flex-1 md:flex-none px-4 py-2.5 bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer active:scale-95"
-            >
-              <Send size={15} />
-              <span>Broadcast Seluruh Warga</span>
-            </button>
-          </div>
-        </div>
-      )}
+              <div className="flex items-center gap-2 w-full md:w-auto shrink-0 flex-wrap">
+                <button
+                  onClick={() => setIsDirectSendModalOpen(true)}
+                  className="flex-1 md:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 shrink-0 cursor-pointer active:scale-95"
+                >
+                  <MessageSquare size={15} />
+                  <span>{isMobileOrTablet() ? 'Kirim Cepat via WA App' : 'Kirim Cepat via WA Web'}</span>
+                </button>
+                <button
+                  onClick={() => handleTabChange('broadcast')}
+                  className="flex-1 md:flex-none px-4 py-2.5 bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer active:scale-95"
+                >
+                  <Send size={15} />
+                  <span>Broadcast Seluruh Warga</span>
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* NAVIGATION TABS */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
@@ -1005,7 +1141,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2 }}
         >
-          <WhatsAppQueue user={user} />
+          <WhatsAppQueue user={user} onStatsChange={setQueueStats} />
         </motion.div>
       )}
 
@@ -1159,6 +1295,16 @@ export default function WhatsAppPage({ user }: { user: User }) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleInsertTemplateTag('{sapaan_waktu}')}
+                      className="px-3 py-1.5 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer active:scale-95"
+                      title="Klik untuk menyisipkan tag {sapaan_waktu} (Sapaan Otomatis Pagi/Siang/Sore/Malam)"
+                    >
+                      <span className="text-sky-600 font-mono font-black text-sm">+</span>
+                      <span>&#123;sapaan_waktu&#125;</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => handleInsertTemplateTag('{nama}')}
@@ -1459,11 +1605,23 @@ export default function WhatsAppPage({ user }: { user: User }) {
                 <StatItem label="Dalam Antrean" value={String(queueStats.pending + queueStats.retrying)} color="text-amber-600" />
                 <StatItem label="Gagal Kirim" value={String(queueStats.failed)} color="text-rose-500" />
               </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center gap-2 text-emerald-600">
-                <CheckCircle2 size={16} />
-                <span className="text-[10px] font-bold uppercase tracking-widest">
-                  {deviceStatus.online ? 'Gateway Online' : 'Cek Status Gateway'}
-                </span>
+              <div className={cn(
+                "pt-4 border-t border-slate-100 flex items-center gap-2 transition-colors duration-500",
+                deviceStatus.online ? "text-emerald-600" : "text-rose-600"
+              )}>
+                {deviceStatus.online ? <CheckCircle2 size={16} /> : <WifiOff size={16} />}
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.span
+                    key={deviceStatus.online ? 'gw-online' : 'gw-offline'}
+                    initial={{ opacity: 0, y: 3 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -3 }}
+                    transition={{ duration: 0.25 }}
+                    className="text-[10px] font-bold uppercase tracking-widest"
+                  >
+                    {deviceStatus.online ? 'Gateway Online' : 'Gateway Offline / Cek Status'}
+                  </motion.span>
+                </AnimatePresence>
               </div>
             </div>
 
@@ -1822,7 +1980,7 @@ export default function WhatsAppPage({ user }: { user: User }) {
                       </label>
                       <input
                         type="text"
-                        placeholder="Contoh: Pak Budi"
+                        placeholder="Contoh: Pak Ahmad"
                         value={directRecipientName}
                         onChange={(e) => setDirectRecipientName(e.target.value)}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useDeferredValue } from 'react';
 import { 
   Clock, 
   RotateCw, 
@@ -22,8 +22,48 @@ import { WhatsAppQueueItem, WhatsAppQueueStats, User } from '../types';
 import { api } from '../services/api';
 import { cn } from '../lib/utils';
 
+export type WhatsAppQueueFilter =
+  | 'all'
+  | 'sent'
+  | 'failed'
+  | 'queued'
+  | 'pending'
+  | 'sending'
+  | 'retrying';
+
+export function filterWhatsAppQueueItems(
+  items: WhatsAppQueueItem[],
+  statusFilter: string,
+  searchQuery: string
+): WhatsAppQueueItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    if (!item) return false;
+    if (statusFilter === 'queued') {
+      if (item.status !== 'pending' && item.status !== 'sending' && item.status !== 'retrying') {
+        return false;
+      }
+    } else if (statusFilter !== 'all' && item.status !== statusFilter) {
+      return false;
+    }
+
+    if (q) {
+      const name = String(item.recipientName ?? '').toLowerCase();
+      const target = String(item.target ?? '').toLowerCase();
+      const msg = String(item.message ?? '').toLowerCase();
+      const type = String(item.type ?? '').toLowerCase();
+      const errText = String(item.error ?? '').toLowerCase();
+      if (!name.includes(q) && !target.includes(q) && !msg.includes(q) && !type.includes(q) && !errText.includes(q)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 interface WhatsAppQueueProps {
   user: User;
+  onStatsChange?: (stats: WhatsAppQueueStats) => void;
 }
 
 function safeFormatDateTime(dateStr?: string): string {
@@ -57,7 +97,7 @@ function safeFormatTime(dateStr?: string): string {
   }
 }
 
-export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
+export default function WhatsAppQueue({ user, onStatsChange }: WhatsAppQueueProps) {
   const [items, setItems] = useState<WhatsAppQueueItem[]>([]);
   const [stats, setStats] = useState<WhatsAppQueueStats>({
     total: 0,
@@ -70,12 +110,21 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<WhatsAppQueueFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearch = useDeferredValue(searchQuery);
   const [selectedMessage, setSelectedMessage] = useState<WhatsAppQueueItem | null>(null);
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [queueFetchError, setQueueFetchError] = useState<string | null>(null);
   const [showConfirmClearModal, setShowConfirmClearModal] = useState(false);
+  const [totalStored, setTotalStored] = useState(0);
+  const [isTruncated, setIsTruncated] = useState(false);
+
+  const isItemStuckSending = (item?: WhatsAppQueueItem | null) => {
+    if (!item || item.status !== 'sending') return false;
+    const refTime = new Date(item.lastAttempt || item.createdAt || 0).getTime();
+    return Number.isFinite(refTime) && Date.now() - refTime > 120000;
+  };
 
   // Fetch queue data
   const fetchQueue = useCallback(async (isSilent = false) => {
@@ -84,8 +133,14 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
       const res: any = await api.getWhatsAppQueue();
       if (res.success) {
         setQueueFetchError(null);
-        setItems(res.items || []);
-        if (res.stats) setStats(res.stats);
+        const list = res.items || [];
+        setItems(list);
+        setTotalStored(Number(res.totalStored ?? list.length));
+        setIsTruncated(Boolean(res.truncated));
+        if (res.stats) {
+          setStats(res.stats);
+          onStatsChange?.(res.stats);
+        }
       } else {
         setQueueFetchError(res.error || res.message || 'Gagal memuat status antrean WhatsApp dari server.');
       }
@@ -95,15 +150,26 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [onStatsChange]);
 
-  // Initial load and periodic polling (every 4 seconds)
+  // Initial load and visibility-aware periodic polling (every 4 seconds)
   useEffect(() => {
     fetchQueue(false);
     const interval = setInterval(() => {
-      fetchQueue(true);
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchQueue(true);
+      }
     }, 4000);
-    return () => clearInterval(interval);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        fetchQueue(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchQueue]);
 
   // Handle retry single item or all failed items
@@ -191,23 +257,35 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
     }
   };
 
+  const queuedCount = useMemo(
+    () => Number(stats.pending || 0) + Number(stats.sending || 0) + Number(stats.retrying || 0),
+    [stats.pending, stats.sending, stats.retrying]
+  );
+
   // Filtered items list
-  const filteredItems = items.filter(item => {
-    if (!item) return false;
-    if (statusFilter !== 'all' && item.status !== statusFilter) {
-      return false;
+  const filteredItems = useMemo(
+    () => filterWhatsAppQueueItems(items, statusFilter, deferredSearch),
+    [items, statusFilter, deferredSearch]
+  );
+
+  const activeFilterLabel = useMemo(() => {
+    switch (statusFilter) {
+      case 'sent':
+        return 'Terkirim';
+      case 'failed':
+        return 'Gagal';
+      case 'queued':
+        return 'Antrean';
+      case 'pending':
+        return 'Menunggu';
+      case 'sending':
+        return 'Memproses';
+      case 'retrying':
+        return 'Auto-Retry';
+      default:
+        return 'Semua';
     }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const name = String(item.recipientName ?? '').toLowerCase();
-      const target = String(item.target ?? '').toLowerCase();
-      const msg = String(item.message ?? '').toLowerCase();
-      if (!name.includes(q) && !target.includes(q) && !msg.includes(q)) {
-        return false;
-      }
-    }
-    return true;
-  });
+  }, [statusFilter]);
 
   return (
     <div className="space-y-6">
@@ -441,33 +519,51 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
               />
             </div>
 
-            <div className="flex items-center gap-1 bg-white border border-slate-200 p-0.5 rounded-lg text-[11px] font-semibold">
+            <div className="flex items-center gap-1 bg-white border border-slate-200 p-1 rounded-lg text-[11px] font-semibold flex-wrap">
               <button
+                type="button"
                 onClick={() => setStatusFilter('all')}
                 className={cn(
-                  "px-2.5 py-1 rounded transition-colors",
-                  statusFilter === 'all' ? "bg-slate-800 text-white" : "text-slate-600 hover:bg-slate-100"
+                  "px-2.5 py-1 rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer",
+                  statusFilter === 'all' ? "bg-slate-800 text-white shadow-2xs" : "text-slate-600 hover:bg-slate-100"
                 )}
               >
-                Semua ({items.length})
+                Semua ({stats.total || items.length})
               </button>
               <button
-                onClick={() => setStatusFilter('retrying')}
+                type="button"
+                onClick={() => setStatusFilter('sent')}
                 className={cn(
-                  "px-2.5 py-1 rounded transition-colors",
-                  statusFilter === 'retrying' ? "bg-orange-500 text-white" : "text-slate-600 hover:bg-slate-100"
+                  "px-2.5 py-1 rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer inline-flex items-center gap-1",
+                  statusFilter === 'sent' ? "bg-emerald-600 text-white shadow-2xs" : "text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
                 )}
               >
-                Auto-Retry ({stats.retrying})
+                <CheckCircle2 size={12} />
+                <span>Terkirim ({stats.sent})</span>
               </button>
               <button
+                type="button"
                 onClick={() => setStatusFilter('failed')}
                 className={cn(
-                  "px-2.5 py-1 rounded transition-colors",
-                  statusFilter === 'failed' ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                  "px-2.5 py-1 rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer inline-flex items-center gap-1",
+                  statusFilter === 'failed' ? "bg-rose-600 text-white shadow-2xs" : "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
                 )}
               >
-                Gagal ({stats.failed})
+                <AlertTriangle size={12} />
+                <span>Gagal ({stats.failed})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('queued')}
+                className={cn(
+                  "px-2.5 py-1 rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer inline-flex items-center gap-1",
+                  statusFilter === 'queued' || statusFilter === 'pending' || statusFilter === 'sending' || statusFilter === 'retrying'
+                    ? "bg-amber-600 text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-amber-50 hover:text-amber-700"
+                )}
+              >
+                <Clock size={12} />
+                <span>Antrean ({queuedCount})</span>
               </button>
             </div>
           </div>
@@ -516,6 +612,17 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
           </div>
         </div>
 
+        {isTruncated && (
+          <div className="px-4 py-2 bg-sky-50 border-b border-sky-200 text-sky-800 text-[11px] font-medium flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <Info size={13} className="text-sky-600 shrink-0" />
+              <span>
+                Menampilkan <strong>{items.length}</strong> antrean terbaru dari total <strong>{totalStored}</strong> pesan tersimpan di server. Gunakan tombol &quot;Bersihkan Selesai&quot; secara berkala agar daftar tetap ringan.
+              </span>
+            </span>
+          </div>
+        )}
+
         {/* Table Content */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -541,10 +648,28 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400">
                     <Clock size={32} className="mx-auto mb-2 opacity-40" />
-                    <p className="text-xs font-bold text-slate-600">Tidak ada antrean pesan saat ini</p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Pesan baru dari menu Broadcast atau notifikasi otomatis akan muncul di sini.
+                    <p className="text-xs font-bold text-slate-600">
+                      {statusFilter !== 'all' || searchQuery.trim()
+                        ? `Tidak ada pesan dengan filter "${activeFilterLabel}"${searchQuery.trim() ? ` untuk "${searchQuery.trim()}"` : ''}`
+                        : 'Tidak ada antrean pesan saat ini'}
                     </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {statusFilter !== 'all' || searchQuery.trim()
+                        ? 'Ubah filter status atau hapus kata kunci pencarian untuk melihat pesan lainnya.'
+                        : 'Pesan baru dari menu Broadcast atau notifikasi otomatis akan muncul di sini.'}
+                    </p>
+                    {(statusFilter !== 'all' || searchQuery.trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('all');
+                          setSearchQuery('');
+                        }}
+                        className="mt-3 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Tampilkan Semua Pesan
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -554,6 +679,7 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
                   const isSent = item.status === 'sent';
                   const isPending = item.status === 'pending';
                   const isSending = item.status === 'sending';
+                  const isStuckSending = isItemStuckSending(item);
 
                   return (
                     <tr 
@@ -665,11 +791,11 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
                       {/* Actions */}
                       <td className="p-3 whitespace-nowrap text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          {(isFailed || isRetrying) && (
+                          {(isFailed || isRetrying || isStuckSending) && (
                             <button
                               onClick={() => handleRetry(item.id)}
                               className="px-2 py-1 bg-brand-primary hover:bg-brand-hover text-white rounded text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
-                              title="Coba kirim ulang sekarang"
+                              title={isStuckSending ? 'Pengiriman tertahan > 2 menit, klik untuk menjadwalkan ulang' : 'Coba kirim ulang sekarang'}
                             >
                               <RotateCw size={11} />
                               <span>Kirim Ulang</span>
@@ -680,7 +806,7 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
                               Selesai
                             </span>
                           )}
-                          {!isFailed && !isRetrying && !isSent && (
+                          {!isFailed && !isRetrying && !isSent && !isStuckSending && (
                             <span className="text-[10px] text-slate-400">
                               Otomatis
                             </span>
@@ -782,7 +908,7 @@ export default function WhatsAppQueue({ user }: WhatsAppQueueProps) {
                 >
                   Tutup
                 </button>
-                {(selectedMessage.status === 'failed' || selectedMessage.status === 'retrying') && (
+                {(selectedMessage.status === 'failed' || selectedMessage.status === 'retrying' || isItemStuckSending(selectedMessage)) && (
                   <button
                     type="button"
                     onClick={() => {

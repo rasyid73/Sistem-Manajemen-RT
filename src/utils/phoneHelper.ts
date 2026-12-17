@@ -52,13 +52,13 @@ export function formatIndonesianPhone(raw: string | number | null | undefined): 
 
 /**
  * Mengecek apakah nomor telepon valid sebagai nomor seluler WhatsApp Indonesia
- * Pola: 628 dilanjutkan 7 s/d 11 digit angka (total 10 s/d 14 digit)
+ * Pola: 628[1-9] dilanjutkan 6 s/d 11 digit angka (total 10 s/d 15 digit)
  */
 export function isValidIndonesianPhone(raw: string | number | null | undefined): boolean {
   if (!raw) return false;
   const formatted = formatIndonesianPhone(raw);
-  // Dimulai dengan 628, digit berikutnya 1-9, total digit 10 hingga 14
-  return /^628[1-9][0-9]{6,10}$/.test(formatted);
+  // Dimulai dengan 628, digit berikutnya 1-9, total digit 10 hingga 15
+  return /^628[1-9][0-9]{6,11}$/.test(formatted);
 }
 
 /**
@@ -89,8 +89,8 @@ export function validateIndonesianPhone(
     return 'Nomor WhatsApp terlalu pendek (minimal 10 digit, contoh: 08123456789)';
   }
 
-  if (formatted.length > 14) {
-    return 'Nomor WhatsApp terlalu panjang (maksimal 14 digit)';
+  if (formatted.length > 15) {
+    return 'Nomor WhatsApp terlalu panjang (maksimal 15 digit)';
   }
 
   if (!isValidIndonesianPhone(formatted)) {

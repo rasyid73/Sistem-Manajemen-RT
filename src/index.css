@@ -5,64 +5,102 @@
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-brand-primary: var(--brand-primary, #059669);
-  --color-brand-hover: var(--brand-hover, #047857);
-  --color-brand-sidebar: var(--brand-sidebar, #022c22);
-  --color-brand-sidebar-hover: var(--brand-sidebar-hover, #064e3b);
-  --color-brand-sidebar-text: var(--brand-sidebar-text, #6ee7b7);
+  --color-brand-primary: var(--brand-primary, #015C88);
+  --color-brand-hover: var(--brand-hover, #014668);
+  --color-brand-sidebar: var(--brand-sidebar, #013854);
+  --color-brand-sidebar-hover: var(--brand-sidebar-hover, #014D73);
+  --color-brand-sidebar-text: var(--brand-sidebar-text, #91E0F7);
 }
 
 @layer base {
-  :root {
-    --brand-primary: #059669; /* Emerald 600 */
-    --brand-hover: #047857; /* Emerald 700 */
-    --brand-sidebar: #022c22; /* Emerald 950 */
-    --brand-sidebar-hover: #064e3b; /* Emerald 900 */
-    --brand-sidebar-text: #6ee7b7; /* Emerald 300 */
+  /* Default Theme: 02 / Reef */
+  :root,
+  [data-theme="reef"] {
+    --brand-primary: #015C88;
+    --brand-hover: #014668;
+    --brand-sidebar: #013854;
+    --brand-sidebar-hover: #014D73;
+    --brand-sidebar-text: #91E0F7;
+    --brand-accent: #02C4A1;
+    --brand-surface: #F4FAFC;
+    --brand-sidebar-gradient: linear-gradient(180deg, #012E46 0%, #015C88 58%, #028F8B 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #015C88 0%, #02C4A1 33%, #91E0F7 67%, #F0C0FD 100%);
   }
 
-  [data-theme="blue"] {
-    --brand-primary: #2563eb; /* Blue 600 */
-    --brand-hover: #1d4ed8; /* Blue 700 */
-    --brand-sidebar: #172554; /* Blue 950 */
-    --brand-sidebar-hover: #1e3a8a; /* Blue 900 */
-    --brand-sidebar-text: #93c5fd; /* Blue 300 */
-  }
-
+  /* 01 / Ultraviolet */
+  [data-theme="ultraviolet"],
   [data-theme="indigo"] {
-    --brand-primary: #4f46e5; /* Indigo 600 */
-    --brand-hover: #4338ca; /* Indigo 700 */
-    --brand-sidebar: #1e1b4b; /* Indigo 950 */
-    --brand-sidebar-hover: #312e81; /* Indigo 900 */
-    --brand-sidebar-text: #a5b4fc; /* Indigo 300 */
+    --brand-primary: #6307AD;
+    --brand-hover: #4E0589;
+    --brand-sidebar: #1C023E;
+    --brand-sidebar-hover: #3B046E;
+    --brand-sidebar-text: #F3C4FA;
+    --brand-accent: #E551C2;
+    --brand-surface: #FAF6FE;
+    --brand-sidebar-gradient: linear-gradient(180deg, #1C023E 0%, #460582 55%, #6307AD 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #1C023E 0%, #6307AD 33%, #8327EA 67%, #E551C2 100%);
   }
 
-  [data-theme="rose"] {
-    --brand-primary: #e11d48; /* Rose 600 */
-    --brand-hover: #be123c; /* Rose 700 */
-    --brand-sidebar: #4c0519; /* Rose 950 */
-    --brand-sidebar-hover: #881337; /* Rose 900 */
-    --brand-sidebar-text: #fda4af; /* Rose 300 */
-  }
-
+  /* 03 / Sunset */
+  [data-theme="sunset"],
+  [data-theme="rose"],
   [data-theme="amber"] {
-    --brand-primary: #d97706; /* Amber 600 */
-    --brand-hover: #b45309; /* Amber 700 */
-    --brand-sidebar: #451a03; /* Amber 950 */
-    --brand-sidebar-hover: #78350f; /* Amber 900 */
-    --brand-sidebar-text: #fcd34d; /* Amber 300 */
+    --brand-primary: #C84B00;
+    --brand-hover: #9F3A00;
+    --brand-sidebar: #14002E;
+    --brand-sidebar-hover: #3B0E6E;
+    --brand-sidebar-text: #FFD60A;
+    --brand-accent: #FF6D00;
+    --brand-surface: #FFF9F4;
+    --brand-sidebar-gradient: linear-gradient(180deg, #14002E 0%, #3E0F70 55%, #5A189A 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #14002E 0%, #5A189A 33%, #FF6D00 67%, #FFD60A 100%);
   }
 
+  /* 04 / Lagoon */
+  [data-theme="lagoon"],
+  [data-theme="blue"] {
+    --brand-primary: #0077B6;
+    --brand-hover: #005A8A;
+    --brand-sidebar: #03045E;
+    --brand-sidebar-hover: #0A2A7A;
+    --brand-sidebar-text: #CAF0F8;
+    --brand-accent: #00B4D8;
+    --brand-surface: #F3FAFD;
+    --brand-sidebar-gradient: linear-gradient(180deg, #03045E 0%, #023E8A 55%, #0077B6 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #03045E 0%, #0077B6 33%, #00B4D8 67%, #CAF0F8 100%);
+  }
+
+  /* 05 / Absinthe */
+  [data-theme="absinthe"],
+  [data-theme="emerald"] {
+    --brand-primary: #025E23;
+    --brand-hover: #024516;
+    --brand-sidebar: #024516;
+    --brand-sidebar-hover: #085A26;
+    --brand-sidebar-text: #A7F3D0;
+    --brand-accent: #06D4CB;
+    --brand-surface: #F4FBF8;
+    --brand-sidebar-gradient: linear-gradient(180deg, #023210 0%, #024516 56%, #05785B 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #024516 0%, #06D4CB 33%, #D1E77D 67%, #F6CCE9 100%);
+  }
+
+  /* 06 / Citrus */
+  [data-theme="citrus"],
   [data-theme="slate"] {
-    --brand-primary: #475569; /* Slate 600 */
-    --brand-hover: #334155; /* Slate 700 */
-    --brand-sidebar: #0f172a; /* Slate 950 */
-    --brand-sidebar-hover: #1e293b; /* Slate 900 */
-    --brand-sidebar-text: #cbd5e1; /* Slate 300 */
+    --brand-primary: #0278C2;
+    --brand-hover: #025B94;
+    --brand-sidebar: #2B3378;
+    --brand-sidebar-hover: #384494;
+    --brand-sidebar-text: #F0FEA6;
+    --brand-accent: #FFED03;
+    --brand-surface: #F5F9FE;
+    --brand-sidebar-gradient: linear-gradient(180deg, #1E2459 0%, #2B3378 55%, #0278C2 100%);
+    --brand-banner-gradient: linear-gradient(90deg, #2B3378 0%, #0278C2 33%, #F0FEA6 67%, #FFED03 100%);
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 antialiased font-sans transition-colors duration-300;
+    background-color: var(--brand-surface, #F4FAFC);
+    @apply text-slate-900 antialiased font-sans transition-colors duration-300;
   }
 }
 
@@ -78,11 +116,19 @@
   .geometric-btn-secondary {
     @apply bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 font-bold rounded-lg transition-all flex items-center justify-center gap-2;
   }
+
+  .bg-brand-sidebar-gradient {
+    background: var(--brand-sidebar-gradient, var(--brand-sidebar));
+  }
+
+  .bg-brand-banner-gradient {
+    background: var(--brand-banner-gradient, var(--brand-primary));
+  }
 }
 
 /* Custom Utilities for Geometric Balance */
 .glass-sidebar {
-  background: var(--brand-sidebar);
+  background: var(--brand-sidebar-gradient, var(--brand-sidebar));
 }
 
 .text-geometric-header {

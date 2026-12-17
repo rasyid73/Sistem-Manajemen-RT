@@ -36,6 +36,7 @@ import * as XLSX from 'xlsx';
 import { parseTransaksiRows, getLastCsvImportStats } from '../utils/csvHelper';
 import { exportKeuanganToExcel, exportKeuanganToPdf } from '../utils/exportHelper';
 import { openWhatsAppWeb, formatPhoneDisplay, isMobileOrTablet, getWhatsAppTargetLabel } from '../utils/phoneHelper';
+import { renderWhatsAppPersonalGreeting, getTimeBasedGreeting } from '../utils/whatsappGreeting';
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const MONTH_LONG = [
@@ -88,6 +89,7 @@ export default function KeuanganPage({ user }: { user: User }) {
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [pendingImportItems, setPendingImportItems] = useState<any[] | null>(null);
   const [importSkippedCount, setImportSkippedCount] = useState(0);
+  const [importSkipReasons, setImportSkipReasons] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = (type: 'success' | 'error', text: string) => {
@@ -128,8 +130,10 @@ export default function KeuanganPage({ user }: { user: User }) {
   const [checklistNominal, setChecklistNominal] = useState<number>(DEFAULT_TARIF_IURAN['Iuran Dansos']);
   const [checklistSearch, setChecklistSearch] = useState<string>('');
   const [savingTarif, setSavingTarif] = useState(false);
+  const [tarifAutoSave, setTarifAutoSave] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [savingCells, setSavingCells] = useState<Record<string, boolean>>({});
   const [checklistNotice, setChecklistNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [hasDraftSaved, setHasDraftSaved] = useState(false);
   const [pendingUncheckTx, setPendingUncheckTx] = useState<{
     tx: Keuangan;
     kkName: string;
@@ -148,9 +152,30 @@ export default function KeuanganPage({ user }: { user: User }) {
   });
 
   useEffect(() => {
+    try {
+      const savedDraft = localStorage.getItem('rt_draft_keuangan_new');
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed && typeof parsed === 'object') {
+          setFormData(prev => ({ ...prev, ...parsed }));
+          setHasDraftSaved(true);
+        }
+      }
+    } catch {}
     loadKeuangan();
     loadWarga();
   }, []);
+
+  useEffect(() => {
+    if (!isModalOpen || inputMode !== 'manual') return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('rt_draft_keuangan_new', JSON.stringify(formData));
+        setHasDraftSaved(true);
+      } catch {}
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [formData, isModalOpen, inputMode]);
 
   async function loadKeuangan(silent = false) {
     if (!silent) setLoading(true);
@@ -292,10 +317,13 @@ export default function KeuanganPage({ user }: { user: User }) {
   const getReminderMessage = (namaWarga: string) => {
     const baseTarif = Number(settings?.TARIF_IURAN?.['Iuran Bulanan'] || tarifIuran['Iuran Bulanan'] || 40000);
     const nominalIuran = formatCurrency(baseTarif);
-    const rtLabel = settings?.RT || '04';
-    const rwLabel = settings?.RW || '03';
+    const rtLabel = settings?.RT || '004';
+    const rwLabel = settings?.RW || '003';
     const rekeningInfo = settings?.REKENING_RT || 'Silakan konfirmasi rekening kas RT ke Bendahara';
     const bendaharaInfo = settings?.BENDAHARA ? `Bendahara RT (${settings.BENDAHARA})` : 'Bendahara RT';
+    const sapaanWaktu =
+      settings?.WA_AUTO_GREETING_ENABLED === false ? 'Halo' : getTimeBasedGreeting(settings);
+    const greetingLine = renderWhatsAppPersonalGreeting(settings, namaWarga);
     let currentMonth = '';
     try {
       currentMonth = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(new Date());
@@ -304,7 +332,7 @@ export default function KeuanganPage({ user }: { user: User }) {
     }
 
     const defaultMsg = `📢 *PENGINGAT IURAN KAS & SAMPAH RT ${rtLabel} / RW ${rwLabel}*\n\n` +
-                       `Kepada Yth. Bapak/Ibu *${namaWarga}*,\n` +
+                       `${greetingLine}\n` +
                        `Kami menginformasikan pembayaran iuran bulanan RT periode *${currentMonth}* sebesar *${nominalIuran}*.\n\n` +
                        `Pembayaran dapat ditransfer ke rekening RT:\n` +
                        `*Rekening Kas RT:* ${rekeningInfo}\n\n` +
@@ -313,12 +341,16 @@ export default function KeuanganPage({ user }: { user: User }) {
 
     return reminderCustomMessage.trim()
       ? reminderCustomMessage
-          .replace(/{nama}/gi, namaWarga)
-          .replace(/{bulan}/gi, currentMonth)
-          .replace(/{nominal}/gi, nominalIuran)
-          .replace(/{rt}/gi, rtLabel)
-          .replace(/{rw}/gi, rwLabel)
-          .replace(/{rekening}/gi, rekeningInfo)
+          .replace(/{sapaan_waktu}/gi, () => sapaanWaktu)
+          .replace(/{sapaan}/gi, () => sapaanWaktu)
+          .replace(/{nama_warga}/gi, () => namaWarga)
+          .replace(/{nama}/gi, () => namaWarga)
+          .replace(/{bulan}/gi, () => currentMonth)
+          .replace(/{nominal}/gi, () => nominalIuran)
+          .replace(/{rt}/gi, () => rtLabel)
+          .replace(/{rw}/gi, () => rwLabel)
+          .replace(/{rekening_rt}/gi, () => rekeningInfo)
+          .replace(/{rekening}/gi, () => rekeningInfo)
       : defaultMsg;
   };
 
@@ -549,6 +581,10 @@ export default function KeuanganPage({ user }: { user: User }) {
       }
       setConfirmOverdraft(false);
       setIsModalOpen(false);
+      try {
+        localStorage.removeItem('rt_draft_keuangan_new');
+      } catch {}
+      setHasDraftSaved(false);
       showToast('success', 'Transaksi keuangan berhasil disimpan.');
       loadKeuangan();
       setFormData({
@@ -603,6 +639,31 @@ export default function KeuanganPage({ user }: { user: User }) {
     }
   };
 
+  useEffect(() => {
+    if (!canEdit || !isModalOpen || inputMode !== 'checklist') return;
+    if (checklistKategori === '__CUSTOM__') return;
+    const rounded = Math.round(Number(checklistNominal) || 0);
+    if (rounded <= 0) return;
+    if (Number(tarifIuran[checklistKategori] ?? 0) === rounded) return;
+
+    setTarifAutoSave('saving');
+    const timer = setTimeout(async () => {
+      try {
+        const nextTarif = { ...tarifIuran, [checklistKategori]: rounded };
+        const res: any = await api.fetch('updateTarifIuran', { TARIF_IURAN: nextTarif });
+        if (res && res.success === false) {
+          throw new Error(res.message || 'Gagal menyimpan nominal tarif');
+        }
+        setTarifIuran(res?.TARIF_IURAN || nextTarif);
+        setTarifAutoSave('saved');
+      } catch {
+        setTarifAutoSave('error');
+      }
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [canEdit, isModalOpen, inputMode, checklistKategori, checklistNominal, tarifIuran]);
+
   const handleSaveTarifNominal = async () => {
     const kat = effectiveChecklistKategori;
     if (!kat) {
@@ -614,6 +675,7 @@ export default function KeuanganPage({ user }: { user: User }) {
       return;
     }
     setSavingTarif(true);
+    setTarifAutoSave('saving');
     try {
       const nextTarif = { ...tarifIuran, [kat]: Math.round(checklistNominal) };
       const res: any = await api.fetch('updateTarifIuran', { TARIF_IURAN: nextTarif });
@@ -625,11 +687,13 @@ export default function KeuanganPage({ user }: { user: User }) {
         setChecklistKategori(kat);
         setCustomChecklistKategori('');
       }
+      setTarifAutoSave('saved');
       showChecklistNotice(
         'success',
         `Nominal aktif "${kat}" diperbarui ke ${formatCurrency(checklistNominal)}. Pembayaran bulan lalu tetap Lunas (Rp 0 kekurangan).`
       );
     } catch (err: any) {
+      setTarifAutoSave('error');
       showChecklistNotice('error', err.message || 'Gagal menyimpan nominal tarif.');
     } finally {
       setSavingTarif(false);
@@ -849,10 +913,10 @@ export default function KeuanganPage({ user }: { user: User }) {
     const templateData = [
       {
         TANGGAL: todayYmd,
-        URAIAN: 'Iuran Sampah & Keamanan Mei - Keluarga Budi',
+        URAIAN: 'Iuran Sampah & Keamanan Mei - Keluarga Ahmad',
         JENIS: 'Pemasukan',
         NOMINAL: 50000,
-        PEMBAYAR: 'Budi Santoso',
+        PEMBAYAR: 'Ahmad Fauzi',
         KETERANGAN: 'Iuran Wajib Bulanan'
       },
       {
@@ -893,12 +957,14 @@ export default function KeuanganPage({ user }: { user: User }) {
         const ws = wb.Sheets[wsname];
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
         const parsed = parseTransaksiRows(rows);
-        const { skippedCount } = getLastCsvImportStats();
+        const { skippedCount, skipReasons } = getLastCsvImportStats();
         if (parsed.length === 0) {
-          showToast('error', 'Tidak ada transaksi yang valid ditemukan dalam file.');
+          const hint = skipReasons.length > 0 ? ` (${skipReasons[0]})` : '';
+          showToast('error', `Tidak ada transaksi yang valid ditemukan dalam file.${hint}`);
           return;
         }
         setImportSkippedCount(skippedCount);
+        setImportSkipReasons(skipReasons || []);
         setPendingImportItems(parsed);
       } catch (err: any) {
         console.error('Import error:', err);
@@ -1567,27 +1633,37 @@ export default function KeuanganPage({ user }: { user: User }) {
                     </div>
                   </div>
 
-                  <div className="p-6 bg-slate-50 border-t border-slate-200 flex justify-end gap-3 shrink-0">
-                    <button 
-                      type="button"
-                      disabled={saving}
-                      onClick={() => setIsModalOpen(false)}
-                      className="px-6 py-2.5 rounded-lg border border-slate-200 text-slate-600 font-bold text-[10px] uppercase tracking-widest hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                    >
-                      Batal
-                    </button>
-                    <button 
-                      type="button"
-                      disabled={saving}
-                      onClick={handleSave}
-                      className={cn(
-                        "px-10 py-2.5 rounded-lg text-white font-bold text-[10px] uppercase tracking-widest transition-all shadow-lg flex items-center gap-2 disabled:opacity-50 cursor-pointer",
-                        confirmOverdraft ? "bg-amber-600 hover:bg-amber-700 shadow-amber-100" : "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-100"
+                  <div className="p-6 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                      {hasDraftSaved && (
+                        <>
+                          <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                          <span>Draf otomatis tersimpan</span>
+                        </>
                       )}
-                    >
-                      {saving ? <Loader2 size={16} className="animate-spin" /> : <PlusSquare size={16} />}
-                      {confirmOverdraft ? 'Konfirmasi Tetap Simpan' : 'Simpan Transaksi'}
-                    </button>
+                    </div>
+                    <div className="flex items-center gap-3 ml-auto">
+                      <button 
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setIsModalOpen(false)}
+                        className="px-6 py-2.5 rounded-lg border border-slate-200 text-slate-600 font-bold text-[10px] uppercase tracking-widest hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button 
+                        type="button"
+                        disabled={saving}
+                        onClick={handleSave}
+                        className={cn(
+                          "px-10 py-2.5 rounded-lg text-white font-bold text-[10px] uppercase tracking-widest transition-all shadow-lg flex items-center gap-2 disabled:opacity-50 cursor-pointer",
+                          confirmOverdraft ? "bg-amber-600 hover:bg-amber-700 shadow-amber-100" : "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-100"
+                        )}
+                      >
+                        {saving ? <Loader2 size={16} className="animate-spin" /> : <PlusSquare size={16} />}
+                        {confirmOverdraft ? 'Konfirmasi Tetap Simpan' : 'Simpan Transaksi'}
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -1712,9 +1788,17 @@ export default function KeuanganPage({ user }: { user: User }) {
                             <span>Simpan</span>
                           </button>
                         </div>
-                        {checklistNominal <= 0 && (
+                        {checklistNominal <= 0 ? (
                           <p className="text-[10px] font-bold text-rose-600 mt-1">Nominal harus lebih dari Rp 0.</p>
-                        )}
+                        ) : tarifAutoSave === 'saving' ? (
+                          <p className="text-[10px] font-semibold text-amber-700 mt-1 flex items-center gap-1">
+                            <Loader2 size={10} className="animate-spin" /> Menyimpan tarif otomatis...
+                          </p>
+                        ) : tarifAutoSave === 'saved' ? (
+                          <p className="text-[10px] font-semibold text-emerald-700 mt-1 flex items-center gap-1">
+                            <CheckCircle2 size={10} /> Tarif otomatis tersimpan
+                          </p>
+                        ) : null}
                       </div>
 
                       <div className="md:col-span-2 space-y-1">
@@ -1989,7 +2073,7 @@ export default function KeuanganPage({ user }: { user: User }) {
                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <p className="text-[10px] text-slate-400">
-                    Gunakan tag: <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{nama}'}</code>, <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{bulan}'}</code>, <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{nominal}'}</code> untuk isi dinamis.
+                    Gunakan tag: <code className="text-sky-700 bg-sky-50 px-1 rounded">{'{sapaan_waktu}'}</code>, <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{nama}'}</code>, <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{bulan}'}</code>, <code className="text-emerald-700 bg-emerald-50 px-1 rounded">{'{nominal}'}</code> untuk isi dinamis.
                   </p>
                 </div>
 
@@ -2149,9 +2233,18 @@ export default function KeuanganPage({ user }: { user: User }) {
                 Seluruh transaksi akan ditambahkan ke buku kas RT dan saldo kas/bank akan dihitung ulang secara otomatis.
               </p>
               {importSkippedCount > 0 && (
-                <p className="text-xs text-amber-800 bg-amber-50 p-3 rounded-xl border border-amber-200 font-semibold">
-                  Catatan: {importSkippedCount} baris dilewati otomatis karena nominal kosong/tidak valid.
-                </p>
+                <div className="text-xs text-amber-800 bg-amber-50 p-3 rounded-xl border border-amber-200 space-y-1">
+                  <p className="font-semibold">
+                    Catatan: {importSkippedCount} baris dilewati otomatis karena format atau nominal tidak valid.
+                  </p>
+                  {importSkipReasons.length > 0 && (
+                    <ul className="list-disc list-inside text-[11px] text-amber-900/90 space-y-0.5">
+                      {importSkipReasons.slice(0, 5).map((r, rIdx) => (
+                        <li key={rIdx}>{r}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
@@ -2160,6 +2253,7 @@ export default function KeuanganPage({ user }: { user: User }) {
                   onClick={() => {
                     setPendingImportItems(null);
                     setImportSkippedCount(0);
+                    setImportSkipReasons([]);
                   }}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >

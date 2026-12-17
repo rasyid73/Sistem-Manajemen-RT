@@ -62,8 +62,46 @@ export default function PengaduanPage({ user }: { user: User }) {
   };
 
   useEffect(() => {
+    try {
+      const savedDraft = localStorage.getItem('rt_draft_pengaduan_new');
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed && typeof parsed === 'object') {
+          setFormData(prev => ({ ...prev, ...parsed }));
+        }
+      }
+    } catch {}
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('rt_draft_pengaduan_new', JSON.stringify(formData));
+      } catch {
+        try {
+          localStorage.setItem('rt_draft_pengaduan_new', JSON.stringify({ ...formData, FOTO: '' }));
+        } catch {}
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [formData, isModalOpen]);
+
+  useEffect(() => {
+    if (!isPreviewOpen || !selectedComplaint?.ID_PENGADUAN) return;
+    const key = `rt_draft_pengaduan_tanggapan_${selectedComplaint.ID_PENGADUAN}`;
+    const timer = setTimeout(() => {
+      try {
+        if (tanggapanText.trim()) {
+          localStorage.setItem(key, tanggapanText);
+        } else {
+          localStorage.removeItem(key);
+        }
+      } catch {}
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [tanggapanText, isPreviewOpen, selectedComplaint?.ID_PENGADUAN]);
 
   // Pre-fill warga info if logged in as warga
   useEffect(() => {
@@ -193,6 +231,9 @@ export default function PengaduanPage({ user }: { user: User }) {
         throw new Error(res.message || 'Gagal mengirim pengaduan.');
       }
 
+      try {
+        localStorage.removeItem('rt_draft_pengaduan_new');
+      } catch {}
       setIsModalOpen(false);
       setFormData({
         WARGA_ID: '',
@@ -313,7 +354,7 @@ export default function PengaduanPage({ user }: { user: User }) {
         </div>
         <button 
           onClick={() => {
-            setFormData({
+            let restored = {
               WARGA_ID: '',
               NAMA: user.ROLE === 'warga' ? user.NAMA : '',
               NO_WA: '',
@@ -321,7 +362,17 @@ export default function PengaduanPage({ user }: { user: User }) {
               DESKRIPSI: '',
               LOKASI: '',
               FOTO: ''
-            });
+            };
+            try {
+              const savedDraft = localStorage.getItem('rt_draft_pengaduan_new');
+              if (savedDraft) {
+                const parsed = JSON.parse(savedDraft);
+                if (parsed && typeof parsed === 'object') {
+                  restored = { ...restored, ...parsed };
+                }
+              }
+            } catch {}
+            setFormData(restored);
             setErrors({});
             setIsModalOpen(true);
           }}
@@ -428,7 +479,11 @@ export default function PengaduanPage({ user }: { user: User }) {
                     <button 
                       onClick={() => {
                         setSelectedComplaint(p);
-                        setTanggapanText((p as any).TANGGAPAN || '');
+                        let draftNote = '';
+                        try {
+                          draftNote = localStorage.getItem(`rt_draft_pengaduan_tanggapan_${p.ID_PENGADUAN}`) || '';
+                        } catch {}
+                        setTanggapanText(draftNote || (p as any).TANGGAPAN || '');
                         setIsPreviewOpen(true);
                       }}
                       className="flex-1 py-1.5 px-2 bg-slate-900 hover:bg-black text-white rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors text-center"
@@ -629,6 +684,9 @@ export default function PengaduanPage({ user }: { user: User }) {
                                     if (res && res.success === false) {
                                       throw new Error(res.message || 'Gagal memperbarui status pengaduan');
                                     }
+                                    try {
+                                      localStorage.removeItem(`rt_draft_pengaduan_tanggapan_${selectedComplaint.ID_PENGADUAN}`);
+                                    } catch {}
                                     await loadData();
                                     setIsPreviewOpen(false);
                                     showToast('success', `Status pengaduan diperbarui menjadi ${st}.`);
@@ -813,7 +871,7 @@ export default function PengaduanPage({ user }: { user: User }) {
                         setFormData(prev => ({ ...prev, NAMA: e.target.value }));
                         if (errors.NAMA) validateField('NAMA', e.target.value);
                       }}
-                      placeholder="Contoh: Budi Santoso"
+                      placeholder="Contoh: Ahmad Fauzi"
                       className={cn(
                         "w-full p-2.5 bg-slate-50 border rounded-xl text-xs font-semibold text-slate-800 outline-none transition-all",
                         errors.NAMA ? "border-red-400 focus:ring-1 focus:ring-red-400" : "border-slate-200 focus:ring-1 focus:ring-emerald-500"
@@ -963,7 +1021,11 @@ export default function PengaduanPage({ user }: { user: User }) {
                 </div>
               </div>
 
-              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row gap-2.5">
+              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <span className="text-[11px] font-medium text-emerald-700 flex items-center gap-1 mr-auto">
+                  <CheckCircle2 size={13} className="shrink-0" />
+                  Draf pengaduan tersimpan otomatis
+                </span>
                 <button 
                   id="btn-batal-pengaduan"
                   disabled={saving}

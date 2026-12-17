@@ -147,9 +147,18 @@ export interface Setting {
   REKENING_RT?: string;
   TOKEN_FONNTE: string;
   HAS_TOKEN_FONNTE?: boolean;
+  FONNTE_WEBHOOK_SECRET?: string;
+  HAS_WEBHOOK_SECRET?: boolean;
+  CLEAR_WEBHOOK_SECRET?: boolean;
   THEME?: string;
   LOGO_KOP_SURAT?: string;
   TARIF_IURAN?: Record<string, number>;
+  WA_AUTO_GREETING_ENABLED?: boolean;
+  WA_GREETING_PAGI?: string;
+  WA_GREETING_SIANG?: string;
+  WA_GREETING_SORE?: string;
+  WA_GREETING_MALAM?: string;
+  WA_GREETING_TEMPLATE?: string;
 }
 
 export type WhatsAppQueueStatus = 'pending' | 'sending' | 'sent' | 'retrying' | 'failed';
@@ -179,3 +188,80 @@ export interface WhatsAppQueueStats {
   failed: number;
   alertsCount: number;
 }
+
+export type AgendaStatus = 'Terjadwal' | 'Berlangsung' | 'Selesai' | 'Dibatalkan';
+
+export interface Agenda {
+  ID_AGENDA: string;
+  JUDUL: string;
+  TANGGAL_MULAI: string;
+  TANGGAL_SELESAI?: string;
+  WAKTU: string;
+  KATEGORI: string;
+  LOKASI: string;
+  PENANGGUNG_JAWAB: string;
+  DESKRIPSI: string;
+  STATUS: AgendaStatus;
+  DIBUAT_OLEH?: string;
+  CREATED_AT?: string;
+  UPDATED_AT?: string;
+}
+
+export type KondisiBarang = 'Baik' | 'Rusak Ringan' | 'Rusak Berat' | 'Perlu Perbaikan';
+
+export interface InventarisBarang {
+  ID_BARANG: string;
+  NAMA_BARANG: string;
+  KATEGORI: string;
+  JUMLAH_UNIT: number;
+  KONDISI: KondisiBarang;
+  LOKASI_PENYIMPANAN: string;
+  KETERANGAN?: string;
+  FOTO_BARANG?: string;
+  CREATED_AT?: string;
+  UPDATED_AT?: string;
+}
+
+export interface InventarisPeminjaman {
+  ID_PEMINJAMAN: string;
+  ID_BARANG?: string;
+  NAMA_BARANG: string;
+  JUMLAH_UNIT: number;
+  TANGGAL_PINJAM: string;
+  NAMA_PEMINJAM: string;
+  NO_HP: string;
+  TANGGAL_KEMBALI?: string;
+  STATUS_PINJAM: 'Dipinjam' | 'Dikembalikan';
+  KETERANGAN?: string;
+  DICATAT_OLEH?: string;
+  CREATED_AT?: string;
+  UPDATED_AT?: string;
+}
+
+export interface StrukturPengurus {
+  ID_PENGURUS: string;
+  NAMA: string;
+  JABATAN: string;
+  BIDANG?: string;
+  LEVEL: 1 | 2 | 3 | 4;
+  NO_HP?: string;
+  PERIODE?: string;
+  URUTAN?: number;
+  FOTO?: string;
+  STATUS?: 'Aktif' | 'Nonaktif';
+  TUGAS?: string;
+  CREATED_AT?: string;
+}
+
+export interface ActivityLog {
+  ID_LOG: string;
+  WAKTU: string;
+  USER_ID: string;
+  USER_NAMA: string;
+  USER_ROLE: string;
+  MODUL: string;
+  AKSI: string;
+  DESKRIPSI: string;
+  STATUS?: 'Berhasil' | 'Gagal';
+}
+

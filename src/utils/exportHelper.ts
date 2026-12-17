@@ -4,6 +4,28 @@ import * as XLSX from 'xlsx';
 import { Warga, Keuangan, Surat, Setting } from '../types';
 import { getLocalDateYMD } from '../lib/utils';
 
+// Neutralize spreadsheet formula prefixes (=, +, -, @, tab, CR)
+export function sanitizeExcelCell(val: unknown): string | number {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : '';
+  if (val === null || val === undefined) return '';
+  const str = String(val);
+  if (!str || str === '-') return str;
+  if (/^[=+\-@\t\r]/.test(str) || /^[=+\-@]/.test(str.trimStart())) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+export function sanitizeExcelRows<T extends Record<string, any>>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = sanitizeExcelCell(v);
+    }
+    return out as T;
+  });
+}
+
 // Helper to format currency in IDR
 export const formatCurrency = (val: number): string => {
   return new Intl.NumberFormat('id-ID', {
@@ -108,7 +130,7 @@ export function exportWargaToExcel(data: Warga[], filters?: WargaExportFilters, 
     'Keterangan Status': w.KETERANGAN || 'Umum'
   }));
 
-  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const worksheet = XLSX.utils.json_to_sheet(sanitizeExcelRows(rows));
 
   // Set column widths
   worksheet['!cols'] = [
@@ -329,7 +351,7 @@ export function exportKeuanganToExcel(
     'Dicatat Oleh': ''
   });
 
-  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const worksheet = XLSX.utils.json_to_sheet(sanitizeExcelRows(rows));
 
   worksheet['!cols'] = [
     { wch: 6 },  // No
@@ -548,7 +570,7 @@ export function exportSuratToExcel(
     };
   });
 
-  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const worksheet = XLSX.utils.json_to_sheet(sanitizeExcelRows(rows));
 
   worksheet['!cols'] = [
     { wch: 6 },  // No
@@ -733,34 +755,14 @@ export function formatNomorSuratResmi(surat?: Partial<Surat> | null, settings?: 
   return `....../SKP/${rt}-${rw}/${romanMonth}/${year}`;
 }
 
-const DEFAULT_BANJARNEGARA_SVG = `<svg viewBox="0 0 100 120" xmlns="http://www.w3.org/2000/svg">
-  <path d="M50 4 C76 4, 94 18, 94 48 C94 82, 68 108, 50 116 C32 108, 6 82, 6 48 C6 18, 24 4, 50 4 Z" fill="#1e3a2b" stroke="#d4af37" stroke-width="3.5"/>
-  <path d="M50 8 C73 8, 90 20, 90 48 C90 79, 66 103, 50 111 C34 103, 10 79, 10 48 C10 20, 27 8, 50 8 Z" fill="#14532d" stroke="#ffffff" stroke-width="1.2"/>
-  <path d="M50 12 C70 12, 86 23, 86 48 C86 76, 64 98, 50 106 C36 98, 14 76, 14 48 C14 23, 30 12, 50 12 Z" fill="#38bdf8"/>
-  <polygon points="50,42 22,86 78,86" fill="#047857"/>
-  <polygon points="50,42 36,86 64,86" fill="#065f46"/>
-  <rect x="44" y="60" width="12" height="18" fill="#facc15" stroke="#78350f" stroke-width="0.8"/>
-  <polygon points="50,50 41,60 59,60" fill="#f59e0b" stroke="#78350f" stroke-width="0.8"/>
-  <polygon points="50,45 46,50 54,50" fill="#d97706"/>
-  <rect x="48" y="66" width="4" height="12" fill="#78350f"/>
-  <path d="M26 82 C20 70 20 48 32 30" stroke="#eab308" stroke-width="2.5" stroke-linecap="round" fill="none"/>
-  <circle cx="23" cy="74" r="2.2" fill="#facc15"/><circle cx="21" cy="65" r="2.2" fill="#facc15"/><circle cx="20" cy="56" r="2.2" fill="#facc15"/><circle cx="22" cy="47" r="2.2" fill="#facc15"/><circle cx="26" cy="38" r="2.2" fill="#facc15"/><circle cx="31" cy="31" r="2.2" fill="#facc15"/>
-  <path d="M74 82 C80 70 80 48 68 30" stroke="#15803d" stroke-width="2.5" stroke-linecap="round" fill="none"/>
-  <circle cx="77" cy="72" r="3.2" fill="#ffffff" stroke="#15803d" stroke-width="0.8"/><circle cx="79" cy="58" r="3.2" fill="#ffffff" stroke="#15803d" stroke-width="0.8"/><circle cx="76" cy="45" r="3.2" fill="#ffffff" stroke="#15803d" stroke-width="0.8"/><circle cx="69" cy="33" r="3.2" fill="#ffffff" stroke="#15803d" stroke-width="0.8"/>
-  <polygon points="50,16 53,24 61,24 55,29 57,37 50,32 43,37 45,29 39,24 47,24" fill="#facc15" stroke="#ca8a04" stroke-width="0.6"/>
-  <path d="M20 94 C34 90, 66 90, 80 94 L84 103 L78 100 C64 97, 36 97, 22 100 L16 103 Z" fill="#ffffff" stroke="#b91c1c" stroke-width="1.2"/>
-  <text x="50" y="99" text-anchor="middle" font-size="5" font-weight="bold" fill="#b91c1c" font-family="sans-serif">BANJARNEGARA</text>
-</svg>`;
+const DEFAULT_LOGO_ASSET_PATH = '/assets/aistudio/logo_baru_bna_3d34c31c.png';
 
-async function resolveLogoPngDataUrl(customLogoUrl?: string): Promise<string | null> {
-  const src =
-    customLogoUrl && customLogoUrl.trim()
-      ? customLogoUrl.trim()
-      : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(DEFAULT_BANJARNEGARA_SVG)}`;
-
+async function loadImageAsPngDataUrl(
+  src: string
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (val: string | null) => {
+    const finish = (val: { dataUrl: string; width: number; height: number } | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -773,16 +775,22 @@ async function resolveLogoPngDataUrl(customLogoUrl?: string): Promise<string | n
       img.crossOrigin = 'anonymous';
       img.onload = () => {
         try {
+          const naturalW = img.naturalWidth || img.width || 200;
+          const naturalH = img.naturalHeight || img.height || 240;
+          const targetW = Math.min(480, Math.max(200, naturalW));
+          const targetH = Math.round((naturalH / naturalW) * targetW) || targetW;
           const canvas = document.createElement('canvas');
-          const targetW = 200;
-          const targetH = Math.round((img.height / (img.width || 1)) * targetW) || 240;
           canvas.width = targetW;
           canvas.height = targetH;
           const ctx = canvas.getContext('2d');
           if (!ctx) return finish(null);
           ctx.clearRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);
-          finish(canvas.toDataURL('image/png'));
+          finish({
+            dataUrl: canvas.toDataURL('image/png'),
+            width: naturalW,
+            height: naturalH,
+          });
         } catch {
           finish(null);
         }
@@ -793,6 +801,17 @@ async function resolveLogoPngDataUrl(customLogoUrl?: string): Promise<string | n
       finish(null);
     }
   });
+}
+
+async function resolveLogoPngDataUrl(
+  customLogoUrl?: string
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  const custom = customLogoUrl && customLogoUrl.trim() ? customLogoUrl.trim() : '';
+  if (custom) {
+    const customResult = await loadImageAsPngDataUrl(custom);
+    if (customResult) return customResult;
+  }
+  return loadImageAsPngDataUrl(DEFAULT_LOGO_ASSET_PATH);
 }
 
 export async function exportSingleSuratToPDF(
@@ -847,7 +866,14 @@ export async function exportSingleSuratToPDF(
   const logoPng = await resolveLogoPngDataUrl(customLogoUrl || surat.LOGO_URL || settings?.LOGO_KOP_SURAT);
   if (logoPng) {
     try {
-      doc.addImage(logoPng, 'PNG', leftMargin, 13, 21, 25);
+      const maxLogoW = 22;
+      const maxLogoH = 26;
+      const scale = Math.min(maxLogoW / logoPng.width, maxLogoH / logoPng.height);
+      const drawW = logoPng.width * scale;
+      const drawH = logoPng.height * scale;
+      const drawX = leftMargin + (maxLogoW - drawW) / 2;
+      const drawY = 12 + (maxLogoH - drawH) / 2;
+      doc.addImage(logoPng.dataUrl, 'PNG', drawX, drawY, drawW, drawH);
     } catch {
       // Ignore logo drawing error gracefully
     }

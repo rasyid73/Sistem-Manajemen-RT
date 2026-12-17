@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import zlib from "zlib";
 import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import * as dotenv from "dotenv";
@@ -17,6 +18,11 @@ const SESSION_COOKIE_NAME = "rt_session";
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+if (!process.env.SESSION_SECRET) {
+  console.warn(
+    "[AUTH] SESSION_SECRET belum disetel di environment; token sesi akan direset bila server dimulai ulang."
+  );
+}
 
 const OFFICER_ROLES = new Set(["admin", "ketua", "sekretaris", "bendahara"]);
 const WARGA_EDITOR_ROLES = new Set(["admin", "ketua", "sekretaris"]);
@@ -34,7 +40,7 @@ function formatIndonesianPhone(phone: string): string {
 }
 
 function isValidPhoneDigits(cleanPhone: string): boolean {
-  return /^\d{10,15}$/.test(cleanPhone);
+  return /^628[1-9][0-9]{6,11}$/.test(cleanPhone);
 }
 
 function hashPassword(password: string): string {
@@ -224,23 +230,48 @@ function formatRupiahServer(amount: number): string {
   return "Rp " + Math.round(Number(amount || 0)).toLocaleString("id-ID");
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 function normalizeDateString(raw: any): string {
   if (!raw) return "";
   const str = String(raw).trim();
   if (!str) return "";
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    return isValidCalendarDate(y, m, d)
+      ? `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`
+      : "";
   }
   const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmyMatch) {
-    const day = dmyMatch[1].padStart(2, "0");
-    const month = dmyMatch[2].padStart(2, "0");
-    const year = dmyMatch[3];
-    return `${year}-${month}-${day}`;
-  }
-  const parsed = new Date(str);
-  if (!isNaN(parsed.getTime())) {
-    return getLocalDateYMD(parsed);
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    if (!isValidCalendarDate(y, m, d)) return "";
+    return `${String(y)}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   }
   return "";
 }
@@ -266,9 +297,64 @@ function replaceMessageVariables(
   let out = String(template || "");
   for (const [key, val] of Object.entries(vars)) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = out.replace(new RegExp(`\\{${escaped}\\}`, "gi"), val ?? "");
+    const safeVal = String(val ?? "");
+    out = out.replace(new RegExp(`\\{${escaped}\\}`, "gi"), () => safeVal);
   }
   return out;
+}
+
+function getJakartaHourServer(date: Date = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: JAKARTA_TZ,
+      hour: "numeric",
+      hour12: false,
+    }).formatToParts(date);
+    const hourStr = parts.find((p) => p.type === "hour")?.value || "8";
+    const hour = Number(hourStr);
+    return Number.isFinite(hour) ? hour % 24 : 8;
+  } catch {
+    return date.getHours();
+  }
+}
+
+function getTimePeriodLabelServer(hour: number): "pagi" | "siang" | "sore" | "malam" {
+  if (hour >= 4 && hour < 11) return "pagi";
+  if (hour >= 11 && hour < 15) return "siang";
+  if (hour >= 15 && hour < 18) return "sore";
+  return "malam";
+}
+
+function getTimeBasedGreetingServer(settings: any, date: Date = new Date()): string {
+  const period = getTimePeriodLabelServer(getJakartaHourServer(date));
+  if (period === "pagi") {
+    return String(settings?.WA_GREETING_PAGI || "Selamat Pagi").trim() || "Selamat Pagi";
+  }
+  if (period === "siang") {
+    return String(settings?.WA_GREETING_SIANG || "Selamat Siang").trim() || "Selamat Siang";
+  }
+  if (period === "sore") {
+    return String(settings?.WA_GREETING_SORE || "Selamat Sore").trim() || "Selamat Sore";
+  }
+  return String(settings?.WA_GREETING_MALAM || "Selamat Malam").trim() || "Selamat Malam";
+}
+
+function renderWhatsAppPersonalGreetingServer(
+  settings: any,
+  recipientName: string = "Warga RT",
+  date: Date = new Date()
+): string {
+  const cleanName = String(recipientName || "Warga RT").trim() || "Warga RT";
+  if (settings?.WA_AUTO_GREETING_ENABLED === false) {
+    return `Halo Bapak/Ibu *${cleanName}*,`;
+  }
+  const timeGreeting = getTimeBasedGreetingServer(settings, date);
+  const tpl =
+    String(settings?.WA_GREETING_TEMPLATE || "{sapaan_waktu} Bapak/Ibu *{nama}*,").trim() ||
+    "{sapaan_waktu} Bapak/Ibu *{nama}*,";
+  return tpl
+    .replace(/\{sapaan_waktu\}|\{sapaan\}/gi, () => timeGreeting)
+    .replace(/\{nama_warga\}|\{nama\}/gi, () => cleanName);
 }
 
 async function startServer() {
@@ -276,6 +362,79 @@ async function startServer() {
   const PORT = 3000;
 
   app.set("trust proxy", 1);
+  app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    const acceptHeader = String(req.headers["accept"] || "");
+    if (!/\bgzip\b/i.test(acceptEncoding) || acceptHeader.includes("text/event-stream")) {
+      return next();
+    }
+
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const chunks: Buffer[] = [];
+    let bypassed = false;
+    let ended = false;
+
+    const isCompressible = () => {
+      if (res.getHeader("content-encoding")) return false;
+      const contentType = String(res.getHeader("content-type") || "");
+      return /json|text\/|javascript|ecmascript|xml|svg/i.test(contentType);
+    };
+
+    res.write = function (chunk: any, encoding?: any, cb?: any): any {
+      if (bypassed || res.headersSent) {
+        bypassed = true;
+        return origWrite(chunk, encoding, cb);
+      }
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(
+          Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk, typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8")
+        );
+      }
+      if (typeof encoding === "function") encoding();
+      else if (typeof cb === "function") cb();
+      return true;
+    };
+
+    res.end = function (chunk?: any, encoding?: any, cb?: any): any {
+      if (ended) return res;
+      ended = true;
+      if (bypassed || res.headersSent) {
+        bypassed = true;
+        return origEnd(chunk, encoding, cb);
+      }
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") {
+        chunks.push(
+          Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk, typeof encoding === "string" ? (encoding as BufferEncoding) : "utf8")
+        );
+      }
+      const raw = Buffer.concat(chunks);
+      const doneCb = typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : cb;
+      if (raw.length < 1024 || !isCompressible()) {
+        if (raw.length > 0) origWrite(raw);
+        return origEnd(doneCb);
+      }
+
+      zlib.gzip(raw, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+        if (err || !compressed || res.headersSent) {
+          if (raw.length > 0) origWrite(raw);
+          return origEnd(doneCb);
+        }
+        res.removeHeader("content-length");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        origWrite(compressed);
+        origEnd(doneCb);
+      });
+      return res;
+    };
+
+    next();
+  });
   app.use(express.json({ limit: "25mb" }));
   app.use(express.urlencoded({ limit: "25mb", extended: true }));
 
@@ -413,7 +572,8 @@ async function startServer() {
     NOMOR_HP: "628123456789",
     REKENING_RT: "",
     TOKEN_FONNTE: process.env.FONNTE_TOKEN || "",
-    THEME: "emerald",
+    FONNTE_WEBHOOK_SECRET: process.env.FONNTE_WEBHOOK_SECRET || "",
+    THEME: "reef",
     LOGO_KOP_SURAT: "",
     TARIF_IURAN: {
       "Iuran Dansos": 10000,
@@ -422,6 +582,12 @@ async function startServer() {
       "Iuran Bulanan": 40000,
       "Iuran Keamanan": 20000,
     },
+    WA_AUTO_GREETING_ENABLED: true,
+    WA_GREETING_PAGI: "Selamat Pagi",
+    WA_GREETING_SIANG: "Selamat Siang",
+    WA_GREETING_SORE: "Selamat Sore",
+    WA_GREETING_MALAM: "Selamat Malam",
+    WA_GREETING_TEMPLATE: "{sapaan_waktu} Bapak/Ibu *{nama}*,",
   };
 
   try {
@@ -463,11 +629,16 @@ async function startServer() {
 
   const getSanitizedSettingsForRole = (role: string) => {
     const rawToken = String(localSettings.TOKEN_FONNTE || cachedFonnteToken || "").trim();
+    const rawWebhookSecret = String(
+      process.env.FONNTE_WEBHOOK_SECRET || localSettings.FONNTE_WEBHOOK_SECRET || ""
+    ).trim();
     const canSeeTokenPreview = SETTINGS_EDITOR_ROLES.has(String(role || "").toLowerCase());
     return {
       ...localSettings,
       TOKEN_FONNTE: canSeeTokenPreview ? maskToken(rawToken) : "",
       HAS_TOKEN_FONNTE: Boolean(rawToken),
+      FONNTE_WEBHOOK_SECRET: canSeeTokenPreview ? maskToken(rawWebhookSecret) : "",
+      HAS_WEBHOOK_SECRET: Boolean(rawWebhookSecret),
     };
   };
 
@@ -647,6 +818,273 @@ async function startServer() {
     }
   };
 
+  // --- AGENDA PERSISTENCE STORE ---
+  const AGENDA_FILE = path.join(process.cwd(), "agenda_state.json");
+  let localAgendaList: any[] = [];
+  try {
+    if (fs.existsSync(AGENDA_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(AGENDA_FILE, "utf-8"));
+      if (Array.isArray(saved)) localAgendaList = saved;
+    }
+  } catch (e: any) {
+    console.warn("[AGENDA STORE] Error loading:", e.message);
+  }
+  const saveAgendaState = () => {
+    try {
+      atomicWriteFileSync(AGENDA_FILE, JSON.stringify(localAgendaList, null, 2));
+    } catch (e: any) {
+      console.warn("[AGENDA STORE] Save error:", e.message);
+    }
+  };
+
+  // --- INVENTARIS & PEMINJAMAN PERSISTENCE STORE ---
+  const INVENTARIS_FILE = path.join(process.cwd(), "inventaris_state.json");
+  let localInventarisList: any[] = [];
+  try {
+    if (fs.existsSync(INVENTARIS_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(INVENTARIS_FILE, "utf-8"));
+      if (Array.isArray(saved)) localInventarisList = saved;
+    }
+  } catch (e: any) {
+    console.warn("[INVENTARIS STORE] Error loading:", e.message);
+  }
+  const saveInventarisState = () => {
+    try {
+      atomicWriteFileSync(INVENTARIS_FILE, JSON.stringify(localInventarisList, null, 2));
+    } catch (e: any) {
+      console.warn("[INVENTARIS STORE] Save error:", e.message);
+    }
+  };
+
+  const PEMINJAMAN_FILE = path.join(process.cwd(), "peminjaman_state.json");
+  let localPeminjamanList: any[] = [];
+  try {
+    if (fs.existsSync(PEMINJAMAN_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(PEMINJAMAN_FILE, "utf-8"));
+      if (Array.isArray(saved)) localPeminjamanList = saved;
+    }
+  } catch (e: any) {
+    console.warn("[PEMINJAMAN STORE] Error loading:", e.message);
+  }
+  const savePeminjamanState = () => {
+    try {
+      atomicWriteFileSync(PEMINJAMAN_FILE, JSON.stringify(localPeminjamanList, null, 2));
+    } catch (e: any) {
+      console.warn("[PEMINJAMAN STORE] Save error:", e.message);
+    }
+  };
+
+  // --- STRUKTUR ORGANISASI PERSISTENCE STORE ---
+  const STRUKTUR_FILE = path.join(process.cwd(), "struktur_state.json");
+  let localStrukturList: any[] = [];
+  try {
+    if (fs.existsSync(STRUKTUR_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(STRUKTUR_FILE, "utf-8"));
+      if (Array.isArray(saved)) localStrukturList = saved;
+    }
+  } catch (e: any) {
+    console.warn("[STRUKTUR STORE] Error loading:", e.message);
+  }
+  const saveStrukturState = () => {
+    try {
+      atomicWriteFileSync(STRUKTUR_FILE, JSON.stringify(localStrukturList, null, 2));
+    } catch (e: any) {
+      console.warn("[STRUKTUR STORE] Save error:", e.message);
+    }
+  };
+
+  const buildDefaultStrukturFromSettings = () => [
+    {
+      ID_PENGURUS: "ORG-DEFAULT-1",
+      NAMA: String(localSettings?.KETUA_RT || "Ketua RT").trim(),
+      JABATAN: `Ketua RT ${localSettings?.RT || "004"}`,
+      BIDANG: "Pimpinan RT",
+      LEVEL: 1,
+      NO_HP: formatIndonesianPhone(localSettings?.HP_KETUA_RT || localSettings?.NOMOR_HP || ""),
+      PERIODE: `${new Date().getFullYear()} - ${new Date().getFullYear() + 3}`,
+      URUTAN: 1,
+      FOTO: "",
+      STATUS: "Aktif",
+      TUGAS: "Memimpin koordinasi warga, pengawasan lingkungan, dan penandatanganan surat pengantar.",
+      CREATED_AT: new Date().toISOString(),
+    },
+    {
+      ID_PENGURUS: "ORG-DEFAULT-2",
+      NAMA: String(localSettings?.SEKRETARIS || "Sekretaris RT").trim(),
+      JABATAN: "Sekretaris RT",
+      BIDANG: "Administrasi & Persuratan",
+      LEVEL: 2,
+      NO_HP: formatIndonesianPhone(localSettings?.HP_SEKRETARIS || ""),
+      PERIODE: `${new Date().getFullYear()} - ${new Date().getFullYear() + 3}`,
+      URUTAN: 2,
+      FOTO: "",
+      STATUS: "Aktif",
+      TUGAS: "Mengelola administrasi kependudukan, notulen rapat, agenda kegiatan, dan persuratan warga.",
+      CREATED_AT: new Date().toISOString(),
+    },
+    {
+      ID_PENGURUS: "ORG-DEFAULT-3",
+      NAMA: String(localSettings?.BENDAHARA || "Bendahara RT").trim(),
+      JABATAN: "Bendahara RT",
+      BIDANG: "Keuangan & Kas RT",
+      LEVEL: 2,
+      NO_HP: formatIndonesianPhone(localSettings?.HP_BENDAHARA || ""),
+      PERIODE: `${new Date().getFullYear()} - ${new Date().getFullYear() + 3}`,
+      URUTAN: 3,
+      FOTO: "",
+      STATUS: "Aktif",
+      TUGAS: "Mengelola iuran bulanan warga, pembukuan kas tunai/bank, serta laporan keuangan RT.",
+      CREATED_AT: new Date().toISOString(),
+    },
+  ];
+
+  // --- ACTIVITY LOG PERSISTENCE STORE ---
+  const ACTIVITY_LOG_FILE = path.join(process.cwd(), "activity_log_state.json");
+  let localActivityLogs: any[] = [];
+  try {
+    if (fs.existsSync(ACTIVITY_LOG_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(ACTIVITY_LOG_FILE, "utf-8"));
+      if (Array.isArray(saved)) localActivityLogs = saved;
+    }
+  } catch (e: any) {
+    console.warn("[ACTIVITY LOG STORE] Error loading:", e.message);
+  }
+  const saveActivityLogsState = () => {
+    try {
+      atomicWriteFileSync(ACTIVITY_LOG_FILE, JSON.stringify(localActivityLogs, null, 2));
+    } catch (e: any) {
+      console.warn("[ACTIVITY LOG STORE] Save error:", e.message);
+    }
+  };
+  const recordActivityLog = (
+    actor: any,
+    modul: string,
+    aksi: string,
+    deskripsi: string,
+    status: "Berhasil" | "Gagal" = "Berhasil"
+  ) => {
+    const entry = {
+      ID_LOG: "LOG-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      WAKTU: new Date().toISOString(),
+      USER_ID: String(actor?.ID_USER || "SYSTEM"),
+      USER_NAMA: String(actor?.NAMA || actor?.USERNAME || "Sistem"),
+      USER_ROLE: String(actor?.ROLE || "system").toLowerCase(),
+      MODUL: String(modul || "Sistem"),
+      AKSI: String(aksi || "Aktivitas"),
+      DESKRIPSI: String(deskripsi || "").slice(0, 500),
+      STATUS: status,
+    };
+    localActivityLogs.unshift(entry);
+    if (localActivityLogs.length > 1000) {
+      localActivityLogs = localActivityLogs.slice(0, 1000);
+    }
+    saveActivityLogsState();
+    return entry;
+  };
+
+  // --- GAS BACKGROUND SYNC RETRY QUEUE ---
+  interface GasSyncJob {
+    id: string;
+    action: string;
+    payload: any;
+    attempts: number;
+    maxAttempts: number;
+    nextRetryAt: number;
+    lastError?: string;
+    createdAt: string;
+  }
+  const GAS_QUEUE_FILE = path.join(process.cwd(), "gas_sync_queue.json");
+  let gasSyncQueue: GasSyncJob[] = [];
+  try {
+    if (fs.existsSync(GAS_QUEUE_FILE)) {
+      const savedGasQueue = JSON.parse(fs.readFileSync(GAS_QUEUE_FILE, "utf-8"));
+      if (Array.isArray(savedGasQueue)) gasSyncQueue = savedGasQueue;
+    }
+  } catch (e: any) {
+    console.warn("[GAS SYNC QUEUE] Error loading:", e?.message || e);
+  }
+  const saveGasSyncQueue = () => {
+    try {
+      atomicWriteFileSync(GAS_QUEUE_FILE, JSON.stringify(gasSyncQueue.slice(0, 500)));
+    } catch (e: any) {
+      console.warn("[GAS SYNC QUEUE] Error saving:", e?.message || e);
+    }
+  };
+  let isGasSyncBusy = false;
+  const dispatchGasPost = async (action: string, payload: any): Promise<{ ok: boolean; error?: string }> => {
+    if (!GAS_URL) return { ok: true };
+    try {
+      const url = new URL(GAS_URL);
+      url.searchParams.append("action", action);
+      const res = await axios.post(url.toString(), payload, {
+        timeout: 10000,
+        headers: { "Content-Type": "application/json" },
+        validateStatus: () => true,
+      });
+      if (res.status >= 200 && res.status < 300 && res.data?.success !== false) {
+        return { ok: true };
+      }
+      return { ok: false, error: res.data?.message || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "Network error" };
+    }
+  };
+  const processGasSyncQueue = async () => {
+    if (isGasSyncBusy || gasSyncQueue.length === 0 || !GAS_URL) return;
+    isGasSyncBusy = true;
+    try {
+      const now = Date.now();
+      const remaining: GasSyncJob[] = [];
+      let processedCount = 0;
+      for (const job of gasSyncQueue) {
+        if (processedCount >= 5 || job.nextRetryAt > now) {
+          remaining.push(job);
+          continue;
+        }
+        processedCount++;
+        const result = await dispatchGasPost(job.action, job.payload);
+        if (!result.ok) {
+          const nextAttempt = job.attempts + 1;
+          if (nextAttempt < job.maxAttempts) {
+            remaining.push({
+              ...job,
+              attempts: nextAttempt,
+              nextRetryAt: Date.now() + nextAttempt * 15000,
+              lastError: result.error,
+            });
+          } else {
+            console.warn(`[GAS SYNC] Dropped job ${job.action} after ${job.maxAttempts} attempts: ${result.error}`);
+          }
+        }
+      }
+      gasSyncQueue = remaining;
+      saveGasSyncQueue();
+    } finally {
+      isGasSyncBusy = false;
+    }
+  };
+  const syncWithGasAsync = (action: string, payload: any) => {
+    if (!GAS_URL) return;
+    void (async () => {
+      const result = await dispatchGasPost(action, payload);
+      if (!result.ok) {
+        console.warn(`[GAS SYNC] ${action} failed (${result.error}), queued for retry.`);
+        gasSyncQueue.push({
+          id: "GAS-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          action,
+          payload,
+          attempts: 1,
+          maxAttempts: 5,
+          nextRetryAt: Date.now() + 15000,
+          lastError: result.error,
+          createdAt: new Date().toISOString(),
+        });
+        saveGasSyncQueue();
+      }
+    })();
+  };
+  setInterval(processGasSyncQueue, 15000);
+
   const isTestWarga = (w: any): boolean => {
     if (!w) return false;
     const name = String(w.NAMA_LENGKAP || "").toLowerCase().trim();
@@ -677,9 +1115,6 @@ async function startServer() {
     if (name.includes("tes warga baru") || name.includes("test warga baru")) return true;
     if (name.includes("budi test") || name.includes("test budi")) return true;
     if (name.includes("tes import auto") || name.includes("test import auto")) return true;
-    if (name.includes("budi santoso") && (name.includes("test") || name.includes("update") || !w.NOMOR_KK)) {
-      return true;
-    }
     return false;
   };
 
@@ -747,18 +1182,6 @@ async function startServer() {
   const QUEUE_FILE = path.join(process.cwd(), "whatsapp_queue.json");
   let whatsappQueue: WhatsAppQueueJob[] = [];
 
-  try {
-    if (fs.existsSync(QUEUE_FILE)) {
-      const savedQueue = JSON.parse(fs.readFileSync(QUEUE_FILE, "utf-8"));
-      if (Array.isArray(savedQueue)) {
-        whatsappQueue = savedQueue;
-        console.log(`[QUEUE] Loaded ${whatsappQueue.length} jobs from ${QUEUE_FILE}`);
-      }
-    }
-  } catch (e) {
-    console.warn("[QUEUE] Error reading queue file:", e);
-  }
-
   const saveQueue = () => {
     try {
       atomicWriteFileSync(QUEUE_FILE, JSON.stringify(whatsappQueue, null, 2));
@@ -766,6 +1189,34 @@ async function startServer() {
       console.warn("[QUEUE] Error saving queue file:", e);
     }
   };
+
+  try {
+    if (fs.existsSync(QUEUE_FILE)) {
+      const savedQueue = JSON.parse(fs.readFileSync(QUEUE_FILE, "utf-8"));
+      if (Array.isArray(savedQueue)) {
+        let recoveredSending = 0;
+        whatsappQueue = savedQueue.map((item: WhatsAppQueueJob) => {
+          if (item && item.status === "sending") {
+            recoveredSending++;
+            return {
+              ...item,
+              status: "retrying" as const,
+              nextRetryAt: Date.now(),
+              error: "Terhenti saat server dimulai ulang, dijadwalkan ulang otomatis.",
+            };
+          }
+          return item;
+        });
+        if (recoveredSending > 0) {
+          saveQueue();
+          console.log(`[QUEUE] Recovered ${recoveredSending} interrupted sending jobs.`);
+        }
+        console.log(`[QUEUE] Loaded ${whatsappQueue.length} jobs from ${QUEUE_FILE}`);
+      }
+    }
+  } catch (e) {
+    console.warn("[QUEUE] Error reading queue file:", e);
+  }
 
   async function sendFonnteMessage(target: string, message: string, tokenOverride?: string) {
     const rawOverride =
@@ -955,6 +1406,7 @@ async function startServer() {
 
   const authRateLimiter = createRateLimiter(5 * 60 * 1000, 15);
   const webhookRateLimiter = createRateLimiter(60 * 1000, 60);
+  const geminiRateLimiter = createRateLimiter(60 * 1000, 12);
 
   const resolveResidentLinkForUser = (user: any) => {
     if (!user) return undefined;
@@ -1028,6 +1480,7 @@ async function startServer() {
     const safeUser = sanitizeUser(adminUser)!;
     const token = signToken(safeUser);
     setSessionCookie(req, res, token);
+    recordActivityLog(safeUser, "Autentikasi", "Setup Admin", `Membuat akun Administrator awal (${safeUser.USERNAME}).`);
 
     return res.json({
       success: true,
@@ -1082,6 +1535,7 @@ async function startServer() {
 
     const token = signToken(safeUser);
     setSessionCookie(req, res, token);
+    recordActivityLog(safeUser, "Autentikasi", "Login", `Pengguna ${safeUser.NAMA} (${safeUser.ROLE}) berhasil masuk ke portal.`);
 
     return res.json({
       success: true,
@@ -1167,6 +1621,7 @@ async function startServer() {
     const safeUser = sanitizeUser(newUser)!;
     const token = signToken(safeUser);
     setSessionCookie(req, res, token);
+    recordActivityLog(safeUser, "Autentikasi", "Registrasi", `Pendaftaran akun warga baru: ${safeUser.NAMA} (${safeUser.USERNAME}).`);
 
     return res.json({
       success: true,
@@ -1177,6 +1632,10 @@ async function startServer() {
   });
 
   app.post("/api/auth/logout", (req, res) => {
+    const currentUser = extractSessionUser(req);
+    if (currentUser) {
+      recordActivityLog(currentUser, "Autentikasi", "Logout", `Pengguna ${currentUser.NAMA} keluar dari sistem.`);
+    }
     clearSessionCookie(req, res);
     return res.json({ success: true, message: "Logout berhasil." });
   });
@@ -1298,6 +1757,7 @@ async function startServer() {
         const incoming = { ...(req.body?.data || req.body) };
         delete incoming.action;
         delete incoming.HAS_TOKEN_FONNTE;
+        delete incoming.HAS_WEBHOOK_SECRET;
 
         // Preserve existing token if client echoed back masked placeholder
         if (incoming.TOKEN_FONNTE !== undefined) {
@@ -1307,27 +1767,45 @@ async function startServer() {
           } else if (incomingToken && !incomingToken.startsWith("••••")) {
             localSettings.TOKEN_FONNTE = incomingToken;
           } else if (incomingToken === "") {
-            // Allow clearing only if explicitly cleared or empty when previously empty
             localSettings.TOKEN_FONNTE = incoming.CLEAR_TOKEN_FONNTE ? "" : localSettings.TOKEN_FONNTE;
           }
           delete incoming.TOKEN_FONNTE;
         }
         delete incoming.CLEAR_TOKEN_FONNTE;
 
+        // Preserve existing webhook secret if masked placeholder echoed back
+        if (incoming.FONNTE_WEBHOOK_SECRET !== undefined) {
+          const incomingSecret = String(incoming.FONNTE_WEBHOOK_SECRET).trim();
+          if (incoming.CLEAR_WEBHOOK_SECRET === true) {
+            localSettings.FONNTE_WEBHOOK_SECRET = "";
+          } else if (incomingSecret && !incomingSecret.startsWith("••••")) {
+            localSettings.FONNTE_WEBHOOK_SECRET = incomingSecret;
+          }
+          delete incoming.FONNTE_WEBHOOK_SECRET;
+        }
+        delete incoming.CLEAR_WEBHOOK_SECRET;
+
+        if (incoming.WA_AUTO_GREETING_ENABLED !== undefined) {
+          incoming.WA_AUTO_GREETING_ENABLED = Boolean(incoming.WA_AUTO_GREETING_ENABLED);
+        }
+        const greetingKeys = [
+          "WA_GREETING_PAGI",
+          "WA_GREETING_SIANG",
+          "WA_GREETING_SORE",
+          "WA_GREETING_MALAM",
+          "WA_GREETING_TEMPLATE",
+        ];
+        for (const gk of greetingKeys) {
+          if (incoming[gk] !== undefined) {
+            incoming[gk] = String(incoming[gk] || "").trim().slice(0, 180);
+          }
+        }
+
         localSettings = { ...localSettings, ...incoming };
         saveSettingsState();
+        recordActivityLog(user, "Pengaturan", "Ubah Pengaturan", `Memperbarui konfigurasi wilayah, pengurus, atau sapaan WhatsApp RT ${localSettings.RT}/${localSettings.RW}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "updateSettings");
-            await axios.post(
-              url.toString(),
-              { action: "updateSettings", data: incoming },
-              { timeout: 6000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("updateSettings", { action: "updateSettings", data: incoming });
 
         return res.json({
           success: true,
@@ -1370,6 +1848,7 @@ async function startServer() {
         }
         localSettings.TARIF_IURAN = sanitizedTarif;
         saveSettingsState();
+        recordActivityLog(user, "Keuangan", "Ubah Tarif Iuran", `Memperbarui ${validUpdates} nominal tarif iuran warga.`);
 
         return res.json({
           success: true,
@@ -1438,6 +1917,7 @@ async function startServer() {
         };
         localUsers.push(newUser);
         saveUsersState();
+        recordActivityLog(user, "Pengaturan", "Tambah Pengguna", `Menambah akun ${newUser.USERNAME} dengan role ${newUser.ROLE}.`);
 
         return res.json({
           success: true,
@@ -1485,7 +1965,125 @@ async function startServer() {
         }
         localUsers = localUsers.filter((u) => String(u.ID_USER) !== idToDelete);
         saveUsersState();
+        recordActivityLog(user, "Pengaturan", "Hapus Pengguna", `Menghapus akun pengguna ${targetUser.NAMA} (${targetUser.USERNAME}).`);
         return res.json({ success: true, message: "User berhasil dihapus." });
+      }
+
+      if (action === "updateUser") {
+        if (role !== "admin") {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin yang dapat mengubah data akun pengguna.",
+          });
+        }
+        const raw = req.body?.data || req.body || {};
+        const targetId = String(raw.ID_USER || req.body?.id || "").trim();
+        if (!targetId) {
+          return res.status(400).json({ success: false, message: "ID user wajib diisi." });
+        }
+        const idx = localUsers.findIndex((u) => String(u.ID_USER) === targetId);
+        if (idx < 0) {
+          return res.status(404).json({ success: false, message: "Akun pengguna tidak ditemukan." });
+        }
+        const prev = localUsers[idx];
+        const nextNama = raw.NAMA !== undefined ? String(raw.NAMA).trim() : prev.NAMA;
+        const nextRole =
+          raw.ROLE !== undefined ? String(raw.ROLE).trim().toLowerCase() : String(prev.ROLE).toLowerCase();
+        const nextStatus =
+          raw.STATUS !== undefined
+            ? String(raw.STATUS).trim().toLowerCase() === "nonaktif"
+              ? "Nonaktif"
+              : "Aktif"
+            : prev.STATUS;
+        const nextPassword = raw.PASSWORD !== undefined ? String(raw.PASSWORD) : "";
+
+        if (!nextNama) {
+          return res.status(400).json({ success: false, message: "Nama pengguna wajib diisi." });
+        }
+        if (!["admin", "ketua", "sekretaris", "bendahara", "warga"].includes(nextRole)) {
+          return res.status(400).json({ success: false, message: "Role pengguna tidak valid." });
+        }
+        if (nextPassword && nextPassword.length < 6) {
+          return res.status(400).json({
+            success: false,
+            message: "Password baru minimal 6 karakter.",
+          });
+        }
+        if (targetId === String(user.ID_USER) && (nextRole !== "admin" || nextStatus !== "Aktif")) {
+          return res.status(400).json({
+            success: false,
+            message: "Tidak dapat menurunkan peran atau menonaktifkan akun Anda sendiri.",
+          });
+        }
+        if (String(prev.ROLE).toLowerCase() === "admin" && (nextRole !== "admin" || nextStatus !== "Aktif")) {
+          const otherActiveAdmins = localUsers.filter(
+            (u) =>
+              String(u.ID_USER) !== targetId &&
+              String(u.ROLE || "").toLowerCase() === "admin" &&
+              String(u.STATUS || "Aktif").toLowerCase() === "aktif"
+          );
+          if (otherActiveAdmins.length === 0) {
+            return res.status(400).json({
+              success: false,
+              message: "Minimal harus ada satu akun Admin aktif di sistem.",
+            });
+          }
+        }
+
+        localUsers[idx] = {
+          ...prev,
+          NAMA: nextNama,
+          ROLE: nextRole,
+          STATUS: nextStatus,
+          ...(nextPassword ? { PASSWORD_HASH: hashPassword(nextPassword) } : {}),
+        };
+        saveUsersState();
+        recordActivityLog(
+          user,
+          "Pengaturan",
+          "Ubah Pengguna",
+          `Memperbarui akun ${prev.USERNAME} (Role: ${nextRole}, Status: ${nextStatus}${nextPassword ? ", Password direset" : ""}).`
+        );
+        return res.json({
+          success: true,
+          message: "Data akun pengguna berhasil diperbarui.",
+          data: sanitizeUser(localUsers[idx]),
+        });
+      }
+
+      if (action === "changePassword") {
+        const raw = req.body?.data || req.body || {};
+        const currentPassword = String(raw.currentPassword || "");
+        const newPassword = String(raw.newPassword || "");
+        if (!currentPassword || !newPassword) {
+          return res.status(400).json({
+            success: false,
+            message: "Password saat ini dan password baru wajib diisi.",
+          });
+        }
+        if (newPassword.length < 6) {
+          return res.status(400).json({
+            success: false,
+            message: "Password baru minimal 6 karakter.",
+          });
+        }
+        const idx = localUsers.findIndex((u) => String(u.ID_USER) === String(user.ID_USER));
+        if (idx < 0) {
+          return res.status(404).json({ success: false, message: "Akun tidak ditemukan." });
+        }
+        if (!verifyPassword(currentPassword, localUsers[idx].PASSWORD_HASH)) {
+          return res.status(401).json({
+            success: false,
+            message: "Password saat ini tidak sesuai.",
+          });
+        }
+        localUsers[idx].PASSWORD_HASH = hashPassword(newPassword);
+        saveUsersState();
+        recordActivityLog(user, "Autentikasi", "Ganti Password", `Pengguna ${user.USERNAME} memperbarui password akunnya.`);
+        return res.json({
+          success: true,
+          message: "Password akun Anda berhasil diperbarui.",
+        });
       }
 
       // 3. KEUANGAN PERSISTENCE
@@ -1526,7 +2124,36 @@ async function startServer() {
 
       if (action === "getKeuangan") {
         const list = await loadAndMergeKeuangan();
-        return res.json(list);
+        if (OFFICER_ROLES.has(role)) {
+          return res.json(list);
+        }
+        // Warga hanya melihat transparansi agregat kas tanpa membocorkan nama/KK tetangga
+        const redactedList = list.map((tx: any) => {
+          const hasResidentInfo = Boolean(tx.NO_KK || tx.SOURCE === "checklist");
+          const safeUraian = hasResidentInfo
+            ? tx.KATEGORI_IURAN
+              ? `${tx.KATEGORI_IURAN}${tx.PERIODE_BULAN && tx.PERIODE_TAHUN ? ` (${String(tx.PERIODE_BULAN).padStart(2, "0")}/${tx.PERIODE_TAHUN})` : ""}`
+              : "Pembayaran Iuran Warga RT"
+            : String(tx.URAIAN || "");
+          return {
+            ID_TRANSAKSI: tx.ID_TRANSAKSI,
+            TANGGAL: tx.TANGGAL,
+            URAIAN: safeUraian,
+            JENIS: tx.JENIS,
+            PENERIMAAN: tx.PENERIMAAN,
+            PENGELUARAN: tx.PENGELUARAN,
+            SALDO: tx.SALDO,
+            SALDO_BANK: tx.SALDO_BANK,
+            KATEGORI_IURAN: tx.KATEGORI_IURAN,
+            PERIODE_TAHUN: tx.PERIODE_TAHUN,
+            PERIODE_BULAN: tx.PERIODE_BULAN,
+            SOURCE: tx.SOURCE,
+            MUTASI_TYPE: tx.MUTASI_TYPE,
+            PEMBAYAR: "",
+            DIBUAT_OLEH: "Bendahara RT",
+          };
+        });
+        return res.json(redactedList);
       }
 
       if (action === "tambahKeuangan") {
@@ -1559,11 +2186,21 @@ async function startServer() {
           isNaN(pengeluaran) ||
           penerimaan < 0 ||
           pengeluaran < 0 ||
-          (penerimaan <= 0 && pengeluaran <= 0)
+          (penerimaan <= 0 && pengeluaran <= 0) ||
+          (penerimaan > 0 && pengeluaran > 0)
         ) {
           return res.status(400).json({
             success: false,
-            message: "Nominal transaksi harus lebih dari 0.",
+            message: "Nominal transaksi harus diisi lebih dari 0 pada salah satu kolom (Pemasukan atau Pengeluaran).",
+          });
+        }
+
+        const rawTanggalTx = payload.TANGGAL !== undefined ? String(payload.TANGGAL).trim() : "";
+        const normalizedTanggalTx = rawTanggalTx ? normalizeDateString(rawTanggalTx) : getLocalDateYMD();
+        if (rawTanggalTx && !normalizedTanggalTx) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal transaksi tidak valid.",
           });
         }
 
@@ -1609,7 +2246,7 @@ async function startServer() {
 
         const newTx = {
           ID_TRANSAKSI: payload.ID_TRANSAKSI || "TX-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
-          TANGGAL: normalizeDateString(payload.TANGGAL) || getLocalDateYMD(),
+          TANGGAL: normalizedTanggalTx,
           URAIAN: uraian,
           JENIS: payload.JENIS || (penerimaan > 0 ? "Pemasukan" : "Pengeluaran"),
           PENERIMAAN: penerimaan,
@@ -1630,18 +2267,9 @@ async function startServer() {
 
         localKeuanganList.push(newTx);
         saveKeuanganState();
+        recordActivityLog(user, "Keuangan", "Catat Transaksi", `${newTx.JENIS}: ${newTx.URAIAN} (${formatRupiahServer(newTx.PENERIMAAN || newTx.PENGELUARAN)}).`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "tambahKeuangan");
-            await axios.post(
-              url.toString(),
-              { action: "tambahKeuangan", data: newTx },
-              { timeout: 8000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("tambahKeuangan", { action: "tambahKeuangan", data: newTx });
 
         return res.json({
           success: true,
@@ -1671,18 +2299,9 @@ async function startServer() {
           (tx: any) => String(tx.ID_TRANSAKSI || "").trim() !== txId
         );
         saveKeuanganState();
+        recordActivityLog(user, "Keuangan", "Hapus Transaksi", `Menghapus/membatalkan transaksi kas ID ${txId}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "deleteKeuangan");
-            await axios.post(
-              url.toString(),
-              { action: "deleteKeuangan", id: txId },
-              { timeout: 6000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("deleteKeuangan", { action: "deleteKeuangan", id: txId });
 
         return res.json({
           success: true,
@@ -1723,11 +2342,13 @@ async function startServer() {
             String(localSettings.REKENING_RT || "").trim() ||
             `Hubungi Bendahara RT (${localSettings.BENDAHARA || "Bendahara RT"})`;
 
+          const sapaanWaktu = getTimeBasedGreetingServer(localSettings);
+          const greetingLine = renderWhatsAppPersonalGreetingServer(localSettings, recipientName);
           let personalizedMsg = String(message || "").trim();
           if (!personalizedMsg) {
             personalizedMsg =
               `📢 *PENGINGAT IURAN KAS & SAMPAH RT ${localSettings.RT || "004"} / RW ${localSettings.RW || "003"}*\n\n` +
-              `Kepada Yth. Bapak/Ibu *${recipientName}*,\n` +
+              `${greetingLine}\n` +
               `Kami menginformasikan pembayaran iuran bulanan RT periode *${bulan}* sebesar *${nominal}*.\n\n` +
               (localSettings.REKENING_RT
                 ? `Pembayaran dapat ditransfer ke rekening RT:\n*${localSettings.REKENING_RT}*\n\n`
@@ -1736,6 +2357,8 @@ async function startServer() {
               `_Abaikan pesan ini apabila Bapak/Ibu telah melakukan pembayaran. Terima kasih atas partisipasinya._`;
           } else {
             personalizedMsg = replaceMessageVariables(personalizedMsg, {
+              sapaan_waktu: sapaanWaktu,
+              sapaan: sapaanWaktu,
               nama: recipientName,
               nama_warga: recipientName,
               bulan,
@@ -1754,6 +2377,10 @@ async function startServer() {
             "pengingat_iuran"
           );
           if (job) queuedJobs.push(job);
+        }
+
+        if (queuedJobs.length > 0) {
+          recordActivityLog(user, "WhatsApp", "Pengingat Iuran", `Menjadwalkan pengingat iuran periode ${bulan} ke ${queuedJobs.length} warga.`);
         }
 
         return res.json({
@@ -1830,10 +2457,19 @@ async function startServer() {
           });
         }
 
+        const rawTanggalPgd = payload.TANGGAL !== undefined ? String(payload.TANGGAL).trim() : "";
+        const normalizedTanggalPgd = rawTanggalPgd ? normalizeDateString(rawTanggalPgd) : getLocalDateYMD();
+        if (rawTanggalPgd && !normalizedTanggalPgd) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal pengaduan tidak valid.",
+          });
+        }
+
         const linkedWargaId = resolveResidentLinkForUser(user);
         const newComplaint = {
           ID_PENGADUAN: payload.ID_PENGADUAN || "PGD-" + Date.now(),
-          TANGGAL: normalizeDateString(payload.TANGGAL) || getLocalDateYMD(),
+          TANGGAL: normalizedTanggalPgd,
           USER_ID: String(user.ID_USER),
           WARGA_ID: payload.WARGA_ID || linkedWargaId || "",
           NAMA_PELAPOR: payload.NAMA_PELAPOR || payload.NAMA || user.NAMA || "Warga RT",
@@ -1856,18 +2492,9 @@ async function startServer() {
 
         localPengaduanList.unshift(newComplaint);
         savePengaduanState();
+        recordActivityLog(user, "Pengaduan", "Pengaduan Baru", `${newComplaint.NAMA_PELAPOR} melaporkan ${newComplaint.KATEGORI}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "tambahPengaduan");
-            await axios.post(
-              url.toString(),
-              { action: "tambahPengaduan", data: newComplaint },
-              { timeout: 8000, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("tambahPengaduan", { action: "tambahPengaduan", data: newComplaint });
 
         const pengurusMsg =
           `📢 *PENGADUAN WARGA BARU MASUK*\n\n` +
@@ -1890,9 +2517,13 @@ async function startServer() {
 
         const pelaporPhone = formatIndonesianPhone(newComplaint.HP_WHATSAPP);
         if (pelaporPhone) {
+          const pelaporGreeting = renderWhatsAppPersonalGreetingServer(
+            localSettings,
+            newComplaint.NAMA_PELAPOR
+          );
           const confirmMsg =
             `📢 *KONFIRMASI PENGADUAN RT*\n\n` +
-            `Halo Bapak/Ibu *${newComplaint.NAMA_PELAPOR}*,\n` +
+            `${pelaporGreeting}\n` +
             `Pengaduan Anda telah berhasil diterima oleh sistem RT dan diteruskan ke Pengurus RT.\n\n` +
             `*Jenis Pengaduan:* ${newComplaint.KATEGORI}\n` +
             (newComplaint.LOKASI ? `*Lokasi:* ${newComplaint.LOKASI}\n` : "") +
@@ -1979,17 +2610,9 @@ async function startServer() {
         };
         const updatedRecord = localPengaduanList[idx];
         savePengaduanState();
+        recordActivityLog(user, "Pengaduan", "Update Pengaduan", `Mengubah status pengaduan ${updatedRecord.ID_PENGADUAN} (${updatedRecord.NAMA_PELAPOR}) menjadi ${updatedRecord.STATUS}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "updatePengaduan");
-            await axios.post(url.toString(), req.body, {
-              timeout: 8000,
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        syncWithGasAsync("updatePengaduan", req.body);
 
         let targetPhone = formatIndonesianPhone(
           payload.HP || payload.HP_WHATSAPP || updatedRecord.HP_WHATSAPP || ""
@@ -2003,9 +2626,10 @@ async function startServer() {
 
         const currentStatus = payload.STATUS || updatedRecord.STATUS || "Diproses";
         const namaPelapor = updatedRecord.NAMA_PELAPOR || "Warga";
+        const greetingPelapor = renderWhatsAppPersonalGreetingServer(localSettings, namaPelapor);
         const msg =
           `📢 *STATUS PENGADUAN DIPERBARUI OLEH PENGURUS RT*\n\n` +
-          `Halo Bapak/Ibu *${namaPelapor}*,\n` +
+          `${greetingPelapor}\n` +
           `Laporan pengaduan Anda mengenai *${updatedRecord.KATEGORI || "Lingkungan"}* saat ini berstatus: *${String(currentStatus).toUpperCase()}*.\n\n` +
           (updatedRecord.TANGGAPAN ? `*Tanggapan Pengurus RT:* ${updatedRecord.TANGGAPAN}\n\n` : "") +
           (updatedRecord.PETUGAS ? `*Diproses Oleh:* ${updatedRecord.PETUGAS}\n\n` : "") +
@@ -2049,16 +2673,8 @@ async function startServer() {
           });
         }
         savePengaduanState();
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "deletePengaduan");
-            await axios.post(url.toString(), req.body, {
-              timeout: 6000,
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        recordActivityLog(user, "Pengaduan", "Hapus Pengaduan", `Menghapus data pengaduan ID ${idToDelete}.`);
+        syncWithGasAsync("deletePengaduan", req.body);
 
         return res.json({
           success: true,
@@ -2136,6 +2752,15 @@ async function startServer() {
           });
         }
 
+        const rawTanggalSurat = payload.TANGGAL !== undefined ? String(payload.TANGGAL).trim() : "";
+        const normalizedTanggalSurat = rawTanggalSurat ? normalizeDateString(rawTanggalSurat) : getLocalDateYMD();
+        if (rawTanggalSurat && !normalizedTanggalSurat) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal pengajuan surat tidak valid.",
+          });
+        }
+
         const linkedWargaId = resolveResidentLinkForUser(user);
         const namaPemohon =
           payload.NAMA_PEMOHON || payload.NAMA_LENGKAP || payload.nama || user.NAMA || "Warga RT";
@@ -2145,7 +2770,7 @@ async function startServer() {
           NOMOR_SURAT:
             payload.NOMOR_SURAT ||
             `SRT/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`,
-          TANGGAL: normalizeDateString(payload.TANGGAL) || getLocalDateYMD(),
+          TANGGAL: normalizedTanggalSurat,
           USER_ID: String(user.ID_USER),
           WARGA_ID: payload.WARGA_ID || linkedWargaId || "",
           JENIS_SURAT: payload.JENIS_SURAT || payload.jenis || "Surat Pengantar KTP",
@@ -2190,18 +2815,9 @@ async function startServer() {
 
         localSuratList.unshift(newSurat);
         saveSuratState();
+        recordActivityLog(user, "Persuratan", "Ajukan Surat", `${newSurat.NAMA_PEMOHON} mengajukan ${newSurat.JENIS_SURAT} (${newSurat.NOMOR_SURAT}).`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "tambahSurat");
-            await axios.post(
-              url.toString(),
-              { action: "tambahSurat", data: newSurat },
-              { timeout: 8000, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("tambahSurat", { action: "tambahSurat", data: newSurat });
 
         const pengurusMsg =
           `📄 *PENGAJUAN PERMOHONAN SURAT BARU*\n\n` +
@@ -2226,9 +2842,13 @@ async function startServer() {
 
         const pemohonPhone = formatIndonesianPhone(newSurat.HP_WHATSAPP);
         if (pemohonPhone) {
+          const pemohonGreeting = renderWhatsAppPersonalGreetingServer(
+            localSettings,
+            newSurat.NAMA_PEMOHON
+          );
           const pemohonMsg =
             `📄 *KONFIRMASI PERMOHONAN SURAT RT*\n\n` +
-            `Halo Bapak/Ibu *${newSurat.NAMA_PEMOHON}*,\n` +
+            `${pemohonGreeting}\n` +
             `Permohonan surat *${newSurat.JENIS_SURAT}* Anda telah berhasil diajukan dan sedang diproses oleh Pengurus RT.\n\n` +
             `*No. Pengajuan:* ${newSurat.NOMOR_SURAT}\n` +
             (newSurat.NIK ? `*NIK:* ${newSurat.NIK}\n` : "") +
@@ -2304,17 +2924,9 @@ async function startServer() {
         };
         const updatedSurat = localSuratList[idx];
         saveSuratState();
+        recordActivityLog(user, "Persuratan", "Update Surat", `Mengubah status surat ${updatedSurat.NOMOR_SURAT || updatedSurat.ID_SURAT} (${updatedSurat.NAMA_PEMOHON}) menjadi ${updatedSurat.STATUS}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "updateSurat");
-            await axios.post(url.toString(), req.body, {
-              timeout: 8000,
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        syncWithGasAsync("updateSurat", req.body);
 
         let pemohonPhone = formatIndonesianPhone(
           payload.HP_WHATSAPP || payload.HP || updatedSurat.HP_WHATSAPP || ""
@@ -2328,19 +2940,20 @@ async function startServer() {
 
         const currentStatus = payload.STATUS || updatedSurat.STATUS || "Selesai";
         const namaPemohon = updatedSurat.NAMA_PEMOHON || updatedSurat.NAMA_LENGKAP || "Warga";
+        const greetingPemohon = renderWhatsAppPersonalGreetingServer(localSettings, namaPemohon);
         if (pemohonPhone) {
           let statusMsg = "";
           if (currentStatus === "Selesai") {
             statusMsg =
               `✅ *SURAT ANDA TELAH SELESAI*\n\n` +
-              `Halo Bapak/Ibu *${namaPemohon}*,\n` +
+              `${greetingPemohon}\n` +
               `Pengajuan surat *${updatedSurat.JENIS_SURAT || "Pengantar"}* (${updatedSurat.NOMOR_SURAT || ""}) telah *DISETUJUI & SELESAI* diproses oleh Pengurus RT.\n\n` +
               `Silakan unduh dokumen surat melalui Portal Warga RT atau hubungi Sekretariat RT untuk pengambilan berkas fisik.\n\n` +
               `_Terima kasih atas kerja samanya._`;
           } else if (currentStatus === "Ditolak") {
             statusMsg =
               `⚠️ *PENGAJUAN SURAT BELUM DAPAT DISETUJUI*\n\n` +
-              `Halo Bapak/Ibu *${namaPemohon}*,\n` +
+              `${greetingPemohon}\n` +
               `Mohon maaf, pengajuan surat *${updatedSurat.JENIS_SURAT || "Pengantar"}* Anda belum dapat disetujui.\n` +
               (updatedSurat.ALASAN || updatedSurat.CATATAN
                 ? `*Catatan/Alasan:* ${updatedSurat.ALASAN || updatedSurat.CATATAN}\n\n`
@@ -2349,7 +2962,7 @@ async function startServer() {
           } else if (currentStatus === "Proses" || currentStatus === "Diproses") {
             statusMsg =
               `⏳ *PENGAJUAN SURAT SEDANG DIPROSES*\n\n` +
-              `Halo Bapak/Ibu *${namaPemohon}*,\n` +
+              `${greetingPemohon}\n` +
               `Pengajuan surat *${updatedSurat.JENIS_SURAT || "Pengantar"}* (${updatedSurat.NOMOR_SURAT || ""}) saat ini sedang dalam proses verifikasi oleh Pengurus RT.\n\n` +
               `_Pemberitahuan berikutnya akan dikirimkan otomatis setelah surat selesai._`;
           }
@@ -2393,17 +3006,9 @@ async function startServer() {
           });
         }
         saveSuratState();
+        recordActivityLog(user, "Persuratan", "Hapus Surat", `Menghapus permohonan surat ID ${idToDelete}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "deleteSurat");
-            await axios.post(url.toString(), req.body, {
-              timeout: 6000,
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        syncWithGasAsync("deleteSurat", req.body);
 
         return res.json({
           success: true,
@@ -2709,18 +3314,9 @@ async function startServer() {
         localWargaList = [];
         invalidateWargaCache();
         saveState();
+        recordActivityLog(user, "Data Warga", "Reset Database Warga", "Mereset seluruh database warga.");
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "resetWarga");
-            await axios.post(url.toString(), req.body, {
-              timeout: 8000,
-              headers: { "Content-Type": "application/json" },
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        syncWithGasAsync("resetWarga", req.body);
 
         return res.json({ success: true, message: "Semua data warga berhasil direset." });
       }
@@ -2807,23 +3403,11 @@ async function startServer() {
           }
         }
         saveState();
+        recordActivityLog(user, "Data Warga", "Import Warga", `Mengimport ${preparedItems.length} data warga ke sistem.`);
 
-        (async () => {
-          try {
-            for (const citizen of preparedItems) {
-              try {
-                const gasUrl = new URL(GAS_URL);
-                gasUrl.searchParams.append("action", "tambahWarga");
-                await axios.post(
-                  gasUrl.toString(),
-                  { action: "tambahWarga", data: citizen },
-                  { timeout: 10000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-                );
-                await new Promise((r) => setTimeout(r, 250));
-              } catch {}
-            }
-          } catch {}
-        })();
+        for (const citizen of preparedItems) {
+          syncWithGasAsync("tambahWarga", { action: "tambahWarga", data: citizen });
+        }
 
         return res.json({
           success: true,
@@ -2878,14 +3462,20 @@ async function startServer() {
           });
         }
 
+        const rawTglLahirAdd = req.body.data.TANGGAL_LAHIR !== undefined ? String(req.body.data.TANGGAL_LAHIR).trim() : "";
+        const normTglLahirAdd = rawTglLahirAdd ? normalizeDateString(rawTglLahirAdd) : "";
+        if (rawTglLahirAdd && !normTglLahirAdd) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal lahir tidak valid.",
+          });
+        }
+
         const newCitizen = {
           ...req.body.data,
           NIK: citizenNik,
           ID_WARGA: req.body.data.ID_WARGA || "W-" + Date.now(),
-          TANGGAL_LAHIR:
-            normalizeDateString(req.body.data.TANGGAL_LAHIR) ||
-            req.body.data.TANGGAL_LAHIR ||
-            "",
+          TANGGAL_LAHIR: normTglLahirAdd,
           STATUS_WARGA: req.body.data.STATUS_WARGA || "Asli",
           KETERANGAN: req.body.data.KETERANGAN || "Umum",
           KETERANGAN_TINGGAL: req.body.data.KETERANGAN_TINGGAL || "Mukim",
@@ -2897,18 +3487,9 @@ async function startServer() {
         localWargaList.push(newCitizen);
         isWargaReset = false;
         saveState();
+        recordActivityLog(user, "Data Warga", "Tambah Warga", `Menambah data warga ${newCitizen.NAMA_LENGKAP} (NIK ${citizenNik}).`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "tambahWarga");
-            await axios.post(
-              url.toString(),
-              { action: "tambahWarga", data: newCitizen },
-              { timeout: 10000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("tambahWarga", { action: "tambahWarga", data: newCitizen });
 
         return res.json({
           success: true,
@@ -2933,6 +3514,16 @@ async function startServer() {
             success: false,
             message: "NIK wajib 16 digit angka.",
           });
+        }
+
+        if (req.body.data.TANGGAL_LAHIR !== undefined) {
+          const rawTglLahirEdit = String(req.body.data.TANGGAL_LAHIR || "").trim();
+          if (rawTglLahirEdit && !normalizeDateString(rawTglLahirEdit)) {
+            return res.status(400).json({
+              success: false,
+              message: "Format tanggal lahir tidak valid.",
+            });
+          }
         }
 
         const idx = localWargaList.findIndex(
@@ -2961,24 +3552,18 @@ async function startServer() {
         localWargaList[idx] = {
           ...localWargaList[idx],
           ...req.body.data,
+          ...(req.body.data.TANGGAL_LAHIR !== undefined
+            ? { TANGGAL_LAHIR: String(req.body.data.TANGGAL_LAHIR || "").trim() ? normalizeDateString(req.body.data.TANGGAL_LAHIR) : "" }
+            : {}),
           ...(targetNik ? { NIK: targetNik } : {}),
           ID_WARGA: targetId,
         };
         saveState();
 
         const savedRecord = localWargaList[idx];
+        recordActivityLog(user, "Data Warga", "Ubah Warga", `Memperbarui data warga ${savedRecord.NAMA_LENGKAP || targetId}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "updateWarga");
-            await axios.post(
-              url.toString(),
-              req.body,
-              { timeout: 10000, headers: { "Content-Type": "application/json" }, validateStatus: () => true }
-            );
-          } catch {}
-        })();
+        syncWithGasAsync("updateWarga", req.body);
 
         return res.json({
           success: true,
@@ -3021,21 +3606,833 @@ async function startServer() {
           });
         }
         saveState();
+        recordActivityLog(user, "Data Warga", "Hapus Warga", `Menghapus data warga ${idToDelete || nikToDelete}.`);
 
-        (async () => {
-          try {
-            const url = new URL(GAS_URL);
-            url.searchParams.append("action", "deleteWarga");
-            await axios.post(url.toString(), req.body, {
-              timeout: 8000,
-              validateStatus: () => true,
-            });
-          } catch {}
-        })();
+        syncWithGasAsync("deleteWarga", req.body);
 
         return res.json({
           success: true,
           message: "Data warga berhasil dihapus dari sistem.",
+        });
+      }
+
+      // 8. AGENDA KEGIATAN RT
+      if (action === "getAgenda") {
+        const sorted = [...localAgendaList].sort((a, b) =>
+          String(b.TANGGAL_MULAI || "").localeCompare(String(a.TANGGAL_MULAI || ""))
+        );
+        return res.json(sorted);
+      }
+
+      if (action === "tambahAgenda") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat menambah agenda kegiatan.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        delete payload.action;
+
+        const judul = String(payload.JUDUL || "").trim();
+        const tglMulai = normalizeDateString(payload.TANGGAL_MULAI);
+        const tglSelesaiRaw = String(payload.TANGGAL_SELESAI || "").trim();
+        const tglSelesai = tglSelesaiRaw ? normalizeDateString(tglSelesaiRaw) : "";
+        const waktu = String(payload.WAKTU || "").trim();
+        const kategori = String(payload.KATEGORI || "Umum").trim();
+        const lokasi = String(payload.LOKASI || "").trim();
+        const pj = String(payload.PENANGGUNG_JAWAB || "").trim();
+        const deskripsi = String(payload.DESKRIPSI || "").trim();
+        const allowedStatus = new Set(["Terjadwal", "Berlangsung", "Selesai", "Dibatalkan"]);
+        const status = allowedStatus.has(String(payload.STATUS || ""))
+          ? String(payload.STATUS)
+          : "Terjadwal";
+
+        if (!judul || !tglMulai || !waktu || !lokasi || !pj) {
+          return res.status(400).json({
+            success: false,
+            message: "Judul kegiatan, tanggal mulai, waktu, lokasi, dan penanggungjawab wajib diisi.",
+          });
+        }
+        if (tglSelesaiRaw && !tglSelesai) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal selesai tidak valid.",
+          });
+        }
+        if (tglSelesai && tglSelesai < tglMulai) {
+          return res.status(400).json({
+            success: false,
+            message: "Tanggal selesai tidak boleh lebih awal dari tanggal mulai.",
+          });
+        }
+
+        const newAgenda = {
+          ID_AGENDA: payload.ID_AGENDA || "AGD-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+          JUDUL: judul,
+          TANGGAL_MULAI: tglMulai,
+          TANGGAL_SELESAI: tglSelesai || "",
+          WAKTU: waktu,
+          KATEGORI: kategori,
+          LOKASI: lokasi,
+          PENANGGUNG_JAWAB: pj,
+          DESKRIPSI: deskripsi,
+          STATUS: status,
+          DIBUAT_OLEH: user.NAMA || user.USERNAME || "Pengurus RT",
+          CREATED_AT: new Date().toISOString(),
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localAgendaList.unshift(newAgenda);
+        saveAgendaState();
+        recordActivityLog(user, "Agenda", "Tambah Agenda", `Menambahkan agenda "${newAgenda.JUDUL}" (${newAgenda.TANGGAL_MULAI}).`);
+
+        return res.json({
+          success: true,
+          message: "Agenda kegiatan berhasil ditambahkan.",
+          data: newAgenda,
+        });
+      }
+
+      if (action === "updateAgenda") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat mengubah agenda kegiatan.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        const id = String(payload.ID_AGENDA || payload.id || "").trim();
+        const idx = localAgendaList.findIndex((a) => String(a.ID_AGENDA) === id);
+        if (idx < 0) {
+          return res.status(404).json({
+            success: false,
+            message: "Data agenda tidak ditemukan.",
+          });
+        }
+
+        const prev = localAgendaList[idx];
+        const tglMulai = payload.TANGGAL_MULAI !== undefined
+          ? normalizeDateString(payload.TANGGAL_MULAI)
+          : prev.TANGGAL_MULAI;
+        const tglSelesaiRawEdit =
+          payload.TANGGAL_SELESAI !== undefined ? String(payload.TANGGAL_SELESAI || "").trim() : "";
+        const tglSelesai = payload.TANGGAL_SELESAI !== undefined
+          ? (tglSelesaiRawEdit ? normalizeDateString(tglSelesaiRawEdit) : "")
+          : (prev.TANGGAL_SELESAI || "");
+
+        if (!tglMulai) {
+          return res.status(400).json({ success: false, message: "Tanggal mulai tidak valid." });
+        }
+        if (tglSelesaiRawEdit && !tglSelesai) {
+          return res.status(400).json({ success: false, message: "Format tanggal selesai tidak valid." });
+        }
+        if (tglSelesai && tglSelesai < tglMulai) {
+          return res.status(400).json({
+            success: false,
+            message: "Tanggal selesai tidak boleh lebih awal dari tanggal mulai.",
+          });
+        }
+
+        const allowedStatus = new Set(["Terjadwal", "Berlangsung", "Selesai", "Dibatalkan"]);
+        const nextStatus = payload.STATUS !== undefined && allowedStatus.has(String(payload.STATUS))
+          ? String(payload.STATUS)
+          : prev.STATUS;
+
+        const updated = {
+          ...prev,
+          JUDUL: payload.JUDUL !== undefined ? String(payload.JUDUL).trim() || prev.JUDUL : prev.JUDUL,
+          TANGGAL_MULAI: tglMulai,
+          TANGGAL_SELESAI: tglSelesai,
+          WAKTU: payload.WAKTU !== undefined ? String(payload.WAKTU).trim() : prev.WAKTU,
+          KATEGORI: payload.KATEGORI !== undefined ? String(payload.KATEGORI).trim() : prev.KATEGORI,
+          LOKASI: payload.LOKASI !== undefined ? String(payload.LOKASI).trim() : prev.LOKASI,
+          PENANGGUNG_JAWAB: payload.PENANGGUNG_JAWAB !== undefined
+            ? String(payload.PENANGGUNG_JAWAB).trim()
+            : prev.PENANGGUNG_JAWAB,
+          DESKRIPSI: payload.DESKRIPSI !== undefined ? String(payload.DESKRIPSI).trim() : prev.DESKRIPSI,
+          STATUS: nextStatus,
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localAgendaList[idx] = updated;
+        saveAgendaState();
+        recordActivityLog(user, "Agenda", "Ubah Agenda", `Memperbarui agenda "${updated.JUDUL}" (Status: ${updated.STATUS}).`);
+
+        return res.json({
+          success: true,
+          message: "Agenda kegiatan berhasil diperbarui.",
+          data: updated,
+        });
+      }
+
+      if (action === "deleteAgenda") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat menghapus agenda kegiatan.",
+          });
+        }
+        const idToDelete = String(req.body?.id || req.body?.ID_AGENDA || req.query?.id || "").trim();
+        if (!idToDelete) {
+          return res.status(400).json({ success: false, message: "ID agenda wajib diisi." });
+        }
+        const target = localAgendaList.find((a) => String(a.ID_AGENDA) === idToDelete);
+        if (!target) {
+          return res.status(404).json({ success: false, message: "Data agenda tidak ditemukan." });
+        }
+        localAgendaList = localAgendaList.filter((a) => String(a.ID_AGENDA) !== idToDelete);
+        saveAgendaState();
+        recordActivityLog(user, "Agenda", "Hapus Agenda", `Menghapus agenda "${target.JUDUL}".`);
+
+        return res.json({ success: true, message: "Agenda kegiatan berhasil dihapus." });
+      }
+
+      // 9. INVENTARIS BARANG RT
+      if (action === "getInventaris") {
+        return res.json(localInventarisList);
+      }
+
+      if (action === "tambahInventaris") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat menambahkan barang inventaris.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        delete payload.action;
+
+        const namaBarang = String(payload.NAMA_BARANG || "").trim();
+        const kategori = String(payload.KATEGORI || "Perlengkapan Umum").trim();
+        const jumlahUnit = Number(payload.JUMLAH_UNIT);
+        const allowedKondisi = new Set(["Baik", "Rusak Ringan", "Rusak Berat", "Perlu Perbaikan"]);
+        const kondisi = allowedKondisi.has(String(payload.KONDISI || ""))
+          ? String(payload.KONDISI)
+          : "Baik";
+        const lokasi = String(payload.LOKASI_PENYIMPANAN || "").trim();
+        const keterangan = String(payload.KETERANGAN || "").trim();
+
+        if (!namaBarang || !lokasi || !Number.isInteger(jumlahUnit) || jumlahUnit < 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Nama barang, lokasi penyimpanan, dan jumlah unit (bilangan bulat >= 0) wajib diisi.",
+          });
+        }
+
+        const fotoValidation = validateBase64Attachment(
+          payload.FOTO_BARANG || "",
+          ["image/jpeg", "image/jpg", "image/png", "image/webp"],
+          8 * 1024 * 1024
+        );
+        if (fotoValidation.ok === false) {
+          return res.status(400).json({ success: false, message: fotoValidation.message });
+        }
+
+        const newItem = {
+          ID_BARANG: payload.ID_BARANG || "INV-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+          NAMA_BARANG: namaBarang,
+          KATEGORI: kategori,
+          JUMLAH_UNIT: jumlahUnit,
+          KONDISI: kondisi,
+          LOKASI_PENYIMPANAN: lokasi,
+          KETERANGAN: keterangan,
+          FOTO_BARANG: fotoValidation.value,
+          CREATED_AT: new Date().toISOString(),
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localInventarisList.unshift(newItem);
+        saveInventarisState();
+        recordActivityLog(user, "Inventaris", "Tambah Barang", `Menambah barang inventaris "${newItem.NAMA_BARANG}" (${newItem.JUMLAH_UNIT} unit).`);
+
+        return res.json({
+          success: true,
+          message: "Barang inventaris berhasil ditambahkan.",
+          data: newItem,
+        });
+      }
+
+      if (action === "updateInventaris") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat memperbarui barang inventaris.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        const id = String(payload.ID_BARANG || payload.id || "").trim();
+        const idx = localInventarisList.findIndex((b) => String(b.ID_BARANG) === id);
+        if (idx < 0) {
+          return res.status(404).json({ success: false, message: "Barang inventaris tidak ditemukan." });
+        }
+
+        const prev = localInventarisList[idx];
+        const nextQty = payload.JUMLAH_UNIT !== undefined ? Number(payload.JUMLAH_UNIT) : prev.JUMLAH_UNIT;
+        if (!Number.isInteger(nextQty) || nextQty < 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Jumlah unit harus berupa bilangan bulat minimal 0.",
+          });
+        }
+
+        const activeBorrowed = localPeminjamanList
+          .filter((p) => String(p.ID_BARANG || "") === id && p.STATUS_PINJAM === "Dipinjam")
+          .reduce((sum, p) => sum + Number(p.JUMLAH_UNIT || 0), 0);
+        if (nextQty < activeBorrowed) {
+          return res.status(400).json({
+            success: false,
+            message: `Jumlah unit (${nextQty}) tidak boleh lebih kecil dari unit yang sedang dipinjam (${activeBorrowed} unit).`,
+          });
+        }
+
+        let nextFoto = prev.FOTO_BARANG || "";
+        if (payload.FOTO_BARANG !== undefined) {
+          const fotoValidation = validateBase64Attachment(
+            payload.FOTO_BARANG || "",
+            ["image/jpeg", "image/jpg", "image/png", "image/webp"],
+            8 * 1024 * 1024
+          );
+          if (fotoValidation.ok === false) {
+            return res.status(400).json({ success: false, message: fotoValidation.message });
+          }
+          nextFoto = fotoValidation.value;
+        }
+
+        const allowedKondisi = new Set(["Baik", "Rusak Ringan", "Rusak Berat", "Perlu Perbaikan"]);
+        const updated = {
+          ...prev,
+          NAMA_BARANG: payload.NAMA_BARANG !== undefined ? String(payload.NAMA_BARANG).trim() || prev.NAMA_BARANG : prev.NAMA_BARANG,
+          KATEGORI: payload.KATEGORI !== undefined ? String(payload.KATEGORI).trim() : prev.KATEGORI,
+          JUMLAH_UNIT: nextQty,
+          KONDISI: payload.KONDISI !== undefined && allowedKondisi.has(String(payload.KONDISI))
+            ? String(payload.KONDISI)
+            : prev.KONDISI,
+          LOKASI_PENYIMPANAN: payload.LOKASI_PENYIMPANAN !== undefined
+            ? String(payload.LOKASI_PENYIMPANAN).trim()
+            : prev.LOKASI_PENYIMPANAN,
+          KETERANGAN: payload.KETERANGAN !== undefined ? String(payload.KETERANGAN).trim() : (prev.KETERANGAN || ""),
+          FOTO_BARANG: nextFoto,
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localInventarisList[idx] = updated;
+        saveInventarisState();
+        recordActivityLog(user, "Inventaris", "Ubah Barang", `Memperbarui barang "${updated.NAMA_BARANG}" (${updated.JUMLAH_UNIT} unit, ${updated.KONDISI}).`);
+
+        return res.json({
+          success: true,
+          message: "Data barang inventaris berhasil diperbarui.",
+          data: updated,
+        });
+      }
+
+      if (action === "deleteInventaris") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat menghapus barang inventaris.",
+          });
+        }
+        const idToDelete = String(req.body?.id || req.body?.ID_BARANG || req.query?.id || "").trim();
+        if (!idToDelete) {
+          return res.status(400).json({ success: false, message: "ID barang wajib diisi." });
+        }
+        const target = localInventarisList.find((b) => String(b.ID_BARANG) === idToDelete);
+        if (!target) {
+          return res.status(404).json({ success: false, message: "Barang inventaris tidak ditemukan." });
+        }
+        const activeLoanCount = localPeminjamanList.filter(
+          (p) => String(p.ID_BARANG || "") === idToDelete && p.STATUS_PINJAM === "Dipinjam"
+        ).length;
+        if (activeLoanCount > 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Barang masih memiliki catatan peminjaman aktif dan belum dikembalikan.",
+          });
+        }
+
+        localInventarisList = localInventarisList.filter((b) => String(b.ID_BARANG) !== idToDelete);
+        saveInventarisState();
+        recordActivityLog(user, "Inventaris", "Hapus Barang", `Menghapus barang inventaris "${target.NAMA_BARANG}".`);
+
+        return res.json({ success: true, message: "Barang inventaris berhasil dihapus." });
+      }
+
+      // 10. PEMINJAMAN INVENTARIS
+      if (action === "getPeminjaman") {
+        if (OFFICER_ROLES.has(role)) {
+          return res.json(localPeminjamanList);
+        }
+        const safeLoans = localPeminjamanList.map((p: any) => ({
+          ID_PEMINJAMAN: p.ID_PEMINJAMAN,
+          ID_BARANG: p.ID_BARANG,
+          NAMA_BARANG: p.NAMA_BARANG,
+          JUMLAH_UNIT: p.JUMLAH_UNIT,
+          TANGGAL_PINJAM: p.TANGGAL_PINJAM,
+          TANGGAL_KEMBALI: p.TANGGAL_KEMBALI,
+          STATUS_PINJAM: p.STATUS_PINJAM,
+          NAMA_PEMINJAM: "Dipinjam Warga",
+          NO_HP: "",
+          KETERANGAN: "",
+        }));
+        return res.json(safeLoans);
+      }
+
+      if (action === "tambahPeminjaman") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat mencatat peminjaman barang inventaris.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        delete payload.action;
+
+        const idBarang = String(payload.ID_BARANG || "").trim();
+        let namaBarang = String(payload.NAMA_BARANG || "").trim();
+        const jumlahUnit = Number(payload.JUMLAH_UNIT);
+        const tglPinjamRaw = payload.TANGGAL_PINJAM !== undefined ? String(payload.TANGGAL_PINJAM).trim() : "";
+        const tglPinjam = tglPinjamRaw ? normalizeDateString(tglPinjamRaw) : getLocalDateYMD();
+        if (tglPinjamRaw && !tglPinjam) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal pinjam tidak valid.",
+          });
+        }
+        const tglKembaliRaw = String(payload.TANGGAL_KEMBALI || "").trim();
+        const tglKembali = tglKembaliRaw ? normalizeDateString(tglKembaliRaw) : "";
+        if (tglKembaliRaw && !tglKembali) {
+          return res.status(400).json({
+            success: false,
+            message: "Format tanggal kembali tidak valid.",
+          });
+        }
+        const namaPeminjam = String(payload.NAMA_PEMINJAM || "").trim();
+        const noHpClean = formatIndonesianPhone(String(payload.NO_HP || ""));
+        const keterangan = String(payload.KETERANGAN || "").trim();
+
+        if (!namaPeminjam || (!namaBarang && !idBarang) || !Number.isInteger(jumlahUnit) || jumlahUnit <= 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Nama barang, jumlah unit (> 0), dan nama peminjam wajib diisi.",
+          });
+        }
+        if (!isValidPhoneDigits(noHpClean)) {
+          return res.status(400).json({
+            success: false,
+            message: "Nomor HP peminjam tidak valid (gunakan format Indonesia 08xxx / 628xxx).",
+          });
+        }
+        if (tglKembali && tglKembali < tglPinjam) {
+          return res.status(400).json({
+            success: false,
+            message: "Tanggal kembali tidak boleh lebih awal dari tanggal pinjam.",
+          });
+        }
+
+        const matchedItem = idBarang
+          ? localInventarisList.find((b) => String(b.ID_BARANG) === idBarang)
+          : localInventarisList.find(
+              (b) => String(b.NAMA_BARANG || "").trim().toLowerCase() === namaBarang.toLowerCase()
+            );
+
+        if (matchedItem) {
+          namaBarang = matchedItem.NAMA_BARANG;
+          const activeBorrowed = localPeminjamanList
+            .filter(
+              (p) =>
+                String(p.ID_BARANG || "") === String(matchedItem.ID_BARANG) &&
+                p.STATUS_PINJAM === "Dipinjam"
+            )
+            .reduce((sum, p) => sum + Number(p.JUMLAH_UNIT || 0), 0);
+          const available = Math.max(0, Number(matchedItem.JUMLAH_UNIT || 0) - activeBorrowed);
+          if (jumlahUnit > available) {
+            return res.status(400).json({
+              success: false,
+              message: `Stok tersedia untuk "${matchedItem.NAMA_BARANG}" hanya ${available} unit.`,
+            });
+          }
+        }
+
+        const newLoan = {
+          ID_PEMINJAMAN: payload.ID_PEMINJAMAN || "PJM-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+          ID_BARANG: matchedItem ? String(matchedItem.ID_BARANG) : idBarang,
+          NAMA_BARANG: namaBarang,
+          JUMLAH_UNIT: jumlahUnit,
+          TANGGAL_PINJAM: tglPinjam,
+          NAMA_PEMINJAM: namaPeminjam,
+          NO_HP: noHpClean,
+          TANGGAL_KEMBALI: tglKembali,
+          STATUS_PINJAM: "Dipinjam",
+          KETERANGAN: keterangan,
+          DICATAT_OLEH: user.NAMA || user.USERNAME || "Pengurus RT",
+          CREATED_AT: new Date().toISOString(),
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localPeminjamanList.unshift(newLoan);
+        savePeminjamanState();
+        recordActivityLog(
+          user,
+          "Inventaris",
+          "Catat Peminjaman",
+          `${newLoan.NAMA_PEMINJAM} meminjam ${newLoan.NAMA_BARANG} (${newLoan.JUMLAH_UNIT} unit).`
+        );
+
+        return res.json({
+          success: true,
+          message: "Catatan peminjaman inventaris berhasil disimpan.",
+          data: newLoan,
+        });
+      }
+
+      if (action === "updatePeminjaman") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat memperbarui catatan peminjaman.",
+          });
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        const id = String(payload.ID_PEMINJAMAN || payload.id || "").trim();
+        const idx = localPeminjamanList.findIndex((p) => String(p.ID_PEMINJAMAN) === id);
+        if (idx < 0) {
+          return res.status(404).json({ success: false, message: "Catatan peminjaman tidak ditemukan." });
+        }
+
+        const prev = localPeminjamanList[idx];
+        const nextStatus =
+          payload.STATUS_PINJAM === "Dikembalikan" || payload.STATUS_PINJAM === "Dipinjam"
+            ? payload.STATUS_PINJAM
+            : prev.STATUS_PINJAM;
+        const nextQty = payload.JUMLAH_UNIT !== undefined ? Number(payload.JUMLAH_UNIT) : prev.JUMLAH_UNIT;
+        if (!Number.isInteger(nextQty) || nextQty <= 0) {
+          return res.status(400).json({ success: false, message: "Jumlah unit harus lebih dari 0." });
+        }
+
+        const tglPinjamRawEdit = payload.TANGGAL_PINJAM !== undefined ? String(payload.TANGGAL_PINJAM || "").trim() : "";
+        const tglPinjam = payload.TANGGAL_PINJAM !== undefined
+          ? normalizeDateString(tglPinjamRawEdit)
+          : prev.TANGGAL_PINJAM;
+        if (payload.TANGGAL_PINJAM !== undefined && (!tglPinjamRawEdit || !tglPinjam)) {
+          return res.status(400).json({ success: false, message: "Format tanggal pinjam tidak valid." });
+        }
+        const tglKembaliRawEdit = payload.TANGGAL_KEMBALI !== undefined ? String(payload.TANGGAL_KEMBALI || "").trim() : "";
+        let tglKembali = payload.TANGGAL_KEMBALI !== undefined
+          ? (tglKembaliRawEdit ? normalizeDateString(tglKembaliRawEdit) : "")
+          : (prev.TANGGAL_KEMBALI || "");
+        if (tglKembaliRawEdit && !tglKembali) {
+          return res.status(400).json({ success: false, message: "Format tanggal kembali tidak valid." });
+        }
+
+        if (nextStatus === "Dikembalikan" && !tglKembali) {
+          tglKembali = getLocalDateYMD();
+        }
+        if (tglKembali && tglKembali < tglPinjam) {
+          return res.status(400).json({
+            success: false,
+            message: "Tanggal kembali tidak boleh lebih awal dari tanggal pinjam.",
+          });
+        }
+
+        let noHpClean = prev.NO_HP;
+        if (payload.NO_HP !== undefined) {
+          noHpClean = formatIndonesianPhone(String(payload.NO_HP || ""));
+          if (!isValidPhoneDigits(noHpClean)) {
+            return res.status(400).json({
+              success: false,
+              message: "Nomor HP peminjam tidak valid.",
+            });
+          }
+        }
+
+        if (nextStatus === "Dipinjam" && prev.ID_BARANG) {
+          const item = localInventarisList.find((b) => String(b.ID_BARANG) === String(prev.ID_BARANG));
+          if (item) {
+            const otherActive = localPeminjamanList
+              .filter(
+                (p) =>
+                  String(p.ID_PEMINJAMAN) !== id &&
+                  String(p.ID_BARANG || "") === String(item.ID_BARANG) &&
+                  p.STATUS_PINJAM === "Dipinjam"
+              )
+              .reduce((sum, p) => sum + Number(p.JUMLAH_UNIT || 0), 0);
+            const available = Math.max(0, Number(item.JUMLAH_UNIT || 0) - otherActive);
+            if (nextQty > available) {
+              return res.status(400).json({
+                success: false,
+                message: `Stok tersedia untuk "${item.NAMA_BARANG}" hanya ${available} unit.`,
+              });
+            }
+          }
+        }
+
+        const updated = {
+          ...prev,
+          NAMA_BARANG: payload.NAMA_BARANG !== undefined ? String(payload.NAMA_BARANG).trim() || prev.NAMA_BARANG : prev.NAMA_BARANG,
+          JUMLAH_UNIT: nextQty,
+          TANGGAL_PINJAM: tglPinjam,
+          NAMA_PEMINJAM: payload.NAMA_PEMINJAM !== undefined ? String(payload.NAMA_PEMINJAM).trim() || prev.NAMA_PEMINJAM : prev.NAMA_PEMINJAM,
+          NO_HP: noHpClean,
+          TANGGAL_KEMBALI: tglKembali,
+          STATUS_PINJAM: nextStatus,
+          KETERANGAN: payload.KETERANGAN !== undefined ? String(payload.KETERANGAN).trim() : (prev.KETERANGAN || ""),
+          UPDATED_AT: new Date().toISOString(),
+        };
+
+        localPeminjamanList[idx] = updated;
+        savePeminjamanState();
+        recordActivityLog(
+          user,
+          "Inventaris",
+          nextStatus === "Dikembalikan" ? "Pengembalian Barang" : "Ubah Peminjaman",
+          `${updated.NAMA_PEMINJAM} - ${updated.NAMA_BARANG} (${updated.JUMLAH_UNIT} unit) status ${updated.STATUS_PINJAM}.`
+        );
+
+        return res.json({
+          success: true,
+          message: "Catatan peminjaman berhasil diperbarui.",
+          data: updated,
+        });
+      }
+
+      if (action === "deletePeminjaman") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat menghapus catatan peminjaman.",
+          });
+        }
+        const idToDelete = String(req.body?.id || req.body?.ID_PEMINJAMAN || req.query?.id || "").trim();
+        if (!idToDelete) {
+          return res.status(400).json({ success: false, message: "ID peminjaman wajib diisi." });
+        }
+        const target = localPeminjamanList.find((p) => String(p.ID_PEMINJAMAN) === idToDelete);
+        if (!target) {
+          return res.status(404).json({ success: false, message: "Catatan peminjaman tidak ditemukan." });
+        }
+        localPeminjamanList = localPeminjamanList.filter((p) => String(p.ID_PEMINJAMAN) !== idToDelete);
+        savePeminjamanState();
+        recordActivityLog(user, "Inventaris", "Hapus Peminjaman", `Menghapus catatan peminjaman ${target.NAMA_PEMINJAM} (${target.NAMA_BARANG}).`);
+
+        return res.json({ success: true, message: "Catatan peminjaman berhasil dihapus." });
+      }
+
+      // 11. STRUKTUR ORGANISASI RT
+      if (action === "getStruktur") {
+        if (localStrukturList.length === 0) {
+          localStrukturList = buildDefaultStrukturFromSettings();
+        }
+        const sorted = [...localStrukturList].sort(
+          (a, b) => Number(a.LEVEL || 9) - Number(b.LEVEL || 9) || Number(a.URUTAN || 99) - Number(b.URUTAN || 99)
+        );
+        return res.json(sorted);
+      }
+
+      if (action === "tambahStruktur") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat mengubah struktur organisasi.",
+          });
+        }
+        if (localStrukturList.length === 0) {
+          localStrukturList = buildDefaultStrukturFromSettings();
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        delete payload.action;
+
+        const nama = String(payload.NAMA || "").trim();
+        const jabatan = String(payload.JABATAN || "").trim();
+        const levelNum = Number(payload.LEVEL || 3);
+        const level = [1, 2, 3, 4].includes(levelNum) ? levelNum : 3;
+        const noHpRaw = String(payload.NO_HP || "").trim();
+        const noHpClean = noHpRaw ? formatIndonesianPhone(noHpRaw) : "";
+
+        if (!nama || !jabatan) {
+          return res.status(400).json({
+            success: false,
+            message: "Nama pengurus dan jabatan wajib diisi.",
+          });
+        }
+        if (noHpClean && !isValidPhoneDigits(noHpClean)) {
+          return res.status(400).json({
+            success: false,
+            message: "Nomor HP pengurus tidak valid (gunakan format Indonesia 08xxx / 628xxx).",
+          });
+        }
+
+        const fotoValidation = validateBase64Attachment(
+          payload.FOTO || "",
+          ["image/jpeg", "image/jpg", "image/png", "image/webp"],
+          8 * 1024 * 1024
+        );
+        if (fotoValidation.ok === false) {
+          return res.status(400).json({ success: false, message: fotoValidation.message });
+        }
+
+        const newNode = {
+          ID_PENGURUS: payload.ID_PENGURUS || "ORG-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+          NAMA: nama,
+          JABATAN: jabatan,
+          BIDANG: String(payload.BIDANG || "").trim(),
+          LEVEL: level,
+          NO_HP: noHpClean,
+          PERIODE: String(payload.PERIODE || `${new Date().getFullYear()} - ${new Date().getFullYear() + 3}`).trim(),
+          URUTAN: Number(payload.URUTAN || localStrukturList.length + 1),
+          FOTO: fotoValidation.value,
+          STATUS: payload.STATUS === "Nonaktif" ? "Nonaktif" : "Aktif",
+          TUGAS: String(payload.TUGAS || "").trim(),
+          CREATED_AT: new Date().toISOString(),
+        };
+
+        localStrukturList.push(newNode);
+        saveStrukturState();
+        recordActivityLog(user, "Struktur Organisasi", "Tambah Pengurus", `Menambahkan ${newNode.NAMA} sebagai ${newNode.JABATAN}.`);
+
+        return res.json({
+          success: true,
+          message: "Anggota struktur organisasi berhasil ditambahkan.",
+          data: newNode,
+        });
+      }
+
+      if (action === "updateStruktur") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat mengubah struktur organisasi.",
+          });
+        }
+        if (localStrukturList.length === 0) {
+          localStrukturList = buildDefaultStrukturFromSettings();
+        }
+        const payload = {
+          ...(typeof req.body === "object" && req.body !== null ? req.body : {}),
+          ...(typeof req.body?.data === "object" && req.body?.data !== null ? req.body.data : {}),
+        };
+        const id = String(payload.ID_PENGURUS || payload.id || "").trim();
+        const idx = localStrukturList.findIndex((s) => String(s.ID_PENGURUS) === id);
+        if (idx < 0) {
+          return res.status(404).json({ success: false, message: "Data pengurus tidak ditemukan." });
+        }
+
+        const prev = localStrukturList[idx];
+        let noHpClean = prev.NO_HP || "";
+        if (payload.NO_HP !== undefined) {
+          const rawHp = String(payload.NO_HP || "").trim();
+          noHpClean = rawHp ? formatIndonesianPhone(rawHp) : "";
+          if (noHpClean && !isValidPhoneDigits(noHpClean)) {
+            return res.status(400).json({ success: false, message: "Nomor HP pengurus tidak valid." });
+          }
+        }
+
+        let nextFoto = prev.FOTO || "";
+        if (payload.FOTO !== undefined) {
+          const fotoValidation = validateBase64Attachment(
+            payload.FOTO || "",
+            ["image/jpeg", "image/jpg", "image/png", "image/webp"],
+            8 * 1024 * 1024
+          );
+          if (fotoValidation.ok === false) {
+            return res.status(400).json({ success: false, message: fotoValidation.message });
+          }
+          nextFoto = fotoValidation.value;
+        }
+
+        const levelNum = Number(payload.LEVEL ?? prev.LEVEL);
+        const updated = {
+          ...prev,
+          NAMA: payload.NAMA !== undefined ? String(payload.NAMA).trim() || prev.NAMA : prev.NAMA,
+          JABATAN: payload.JABATAN !== undefined ? String(payload.JABATAN).trim() || prev.JABATAN : prev.JABATAN,
+          BIDANG: payload.BIDANG !== undefined ? String(payload.BIDANG).trim() : (prev.BIDANG || ""),
+          LEVEL: [1, 2, 3, 4].includes(levelNum) ? levelNum : prev.LEVEL,
+          NO_HP: noHpClean,
+          PERIODE: payload.PERIODE !== undefined ? String(payload.PERIODE).trim() : (prev.PERIODE || ""),
+          URUTAN: payload.URUTAN !== undefined ? Number(payload.URUTAN) : prev.URUTAN,
+          FOTO: nextFoto,
+          STATUS: payload.STATUS === "Nonaktif" ? "Nonaktif" : payload.STATUS === "Aktif" ? "Aktif" : prev.STATUS,
+          TUGAS: payload.TUGAS !== undefined ? String(payload.TUGAS).trim() : (prev.TUGAS || ""),
+        };
+
+        localStrukturList[idx] = updated;
+        saveStrukturState();
+        recordActivityLog(user, "Struktur Organisasi", "Ubah Pengurus", `Memperbarui posisi ${updated.NAMA} (${updated.JABATAN}).`);
+
+        return res.json({
+          success: true,
+          message: "Data pengurus berhasil diperbarui.",
+          data: updated,
+        });
+      }
+
+      if (action === "deleteStruktur") {
+        if (!SETTINGS_EDITOR_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin, Ketua RT, dan Sekretaris yang dapat menghapus anggota struktur organisasi.",
+          });
+        }
+        const idToDelete = String(req.body?.id || req.body?.ID_PENGURUS || req.query?.id || "").trim();
+        if (!idToDelete) {
+          return res.status(400).json({ success: false, message: "ID pengurus wajib diisi." });
+        }
+        const target = localStrukturList.find((s) => String(s.ID_PENGURUS) === idToDelete);
+        if (!target) {
+          return res.status(404).json({ success: false, message: "Data pengurus tidak ditemukan." });
+        }
+        localStrukturList = localStrukturList.filter((s) => String(s.ID_PENGURUS) !== idToDelete);
+        saveStrukturState();
+        recordActivityLog(user, "Struktur Organisasi", "Hapus Pengurus", `Menghapus ${target.NAMA} (${target.JABATAN}) dari struktur organisasi.`);
+
+        return res.json({ success: true, message: "Data pengurus berhasil dihapus dari struktur." });
+      }
+
+      // 12. LOG AKTIVITAS SISTEM
+      if (action === "getActivityLogs") {
+        if (!OFFICER_ROLES.has(role)) {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Pengurus RT yang dapat mengakses Log Aktivitas sistem.",
+          });
+        }
+        return res.json(localActivityLogs);
+      }
+
+      if (action === "clearActivityLogs") {
+        if (role !== "admin") {
+          return res.status(403).json({
+            success: false,
+            message: "Hanya Admin yang dapat membersihkan riwayat Log Aktivitas.",
+          });
+        }
+        localActivityLogs = [];
+        recordActivityLog(user, "Log Aktivitas", "Bersihkan Log", "Admin membersihkan riwayat log aktivitas sistem.");
+        return res.json({
+          success: true,
+          message: "Riwayat log aktivitas berhasil dibersihkan.",
         });
       }
 
@@ -3079,13 +4476,16 @@ async function startServer() {
           .split(/\s+/)
           .map((part) => (part.length <= 2 ? part : part[0] + "***"))
           .join(" ");
+        const cleanSenderPhone = formatIndonesianPhone(_senderPhone || "");
+        const applicantPhone = formatIndonesianPhone(matched.HP_WHATSAPP || matched.NO_WA || "");
+        const isApplicantSender = Boolean(cleanSenderPhone && applicantPhone && cleanSenderPhone === applicantPhone);
         return (
           `📄 *HASIL PELACAKAN SURAT RT ${rt} / RW ${rw}*\n\n` +
           `• *No. Surat:* ${matched.NOMOR_SURAT || matched.ID_SURAT}\n` +
           `• *Jenis Surat:* ${matched.JENIS_SURAT || "Pengantar"}\n` +
           `• *Pemohon:* ${maskedNama}\n` +
           `• *Status:* *${String(matched.STATUS || "Proses").toUpperCase()}*\n` +
-          (matched.CATATAN ? `• *Catatan Pengurus:* ${matched.CATATAN}\n` : "") +
+          (isApplicantSender && matched.CATATAN ? `• *Catatan Pengurus:* ${matched.CATATAN}\n` : "") +
           `\n_Masuk ke Portal Warga RT untuk melihat rincian lengkap surat Anda._`
         );
       }
@@ -3220,14 +4620,22 @@ async function startServer() {
         return res.status(429).json({ status: false, message: "Too many requests" });
       }
 
-      const configuredSecret =
-        process.env.FONNTE_WEBHOOK_SECRET || localSettings?.FONNTE_WEBHOOK_SECRET;
-      if (configuredSecret) {
-        const providedSecret =
-          req.headers["x-webhook-secret"] || req.query.secret || req.body?.secret;
-        if (providedSecret !== configuredSecret) {
-          return res.status(403).json({ status: false, message: "Forbidden" });
-        }
+      const configuredSecret = String(
+        process.env.FONNTE_WEBHOOK_SECRET || localSettings?.FONNTE_WEBHOOK_SECRET || ""
+      ).trim();
+      if (!configuredSecret) {
+        return res.status(403).json({
+          status: false,
+          message: "Webhook secret belum dikonfigurasi oleh Administrator RT.",
+        });
+      }
+      const providedSecret = String(
+        req.headers["x-webhook-secret"] || req.query.secret || req.body?.secret || ""
+      );
+      const aBuf = Buffer.from(configuredSecret, "utf-8");
+      const bBuf = Buffer.from(providedSecret, "utf-8");
+      if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+        return res.status(403).json({ status: false, message: "Forbidden" });
       }
 
       const sender = req.body.sender || req.body.from || "";
@@ -3324,9 +4732,12 @@ async function startServer() {
         String(localSettings.REKENING_RT || "").trim() ||
         `Hubungi Bendahara RT (${localSettings.BENDAHARA || "Bendahara RT"})`;
 
+      const sapaanWaktu = getTimeBasedGreetingServer(localSettings);
       const enqueuedJobs: WhatsAppQueueJob[] = [];
       for (const item of targetList) {
         const rendered = replaceMessageVariables(message, {
+          sapaan_waktu: sapaanWaktu,
+          sapaan: sapaanWaktu,
           nama: item.recipientName,
           nama_warga: item.recipientName,
           rt: localSettings.RT || "004",
@@ -3337,6 +4748,7 @@ async function startServer() {
           rekening: rekeningBroadcast,
           rekening_rt: rekeningBroadcast,
           kegiatan: kegiatan || "Kerja Bakti / Rapat Warga",
+          nama_kegiatan: kegiatan || "Kerja Bakti / Rapat Warga",
           lokasi: lokasi || "Balai RT / Lingkungan RT",
         });
 
@@ -3357,6 +4769,12 @@ async function startServer() {
       }
       saveQueue();
       setImmediate(processWhatsAppQueue);
+      recordActivityLog(
+        (req as any).user,
+        "WhatsApp",
+        "Broadcast WA",
+        `Menjadwalkan broadcast WhatsApp ke ${targetList.length} penerima.`
+      );
 
       return res.json({
         success: true,
@@ -3393,6 +4811,12 @@ async function startServer() {
       }
 
       const result = await sendFonnteMessage(cleanTarget, message, activeToken);
+      recordActivityLog(
+        (req as any).user,
+        "WhatsApp",
+        "Kirim Notifikasi Langsung",
+        `Mengirim pesan langsung ke ${recipientName || cleanTarget} (${result.success ? "Terkirim" : "Masuk Antrean"}).`
+      );
       if (!result.success) {
         const queuedJob = enqueueMessage(
           cleanTarget,
@@ -3517,7 +4941,11 @@ async function startServer() {
     "/api/fonnte/queue",
     requireAuth,
     requireRole(OFFICER_ROLES),
-    (_req, res) => {
+    (req, res) => {
+      const requestedLimit = Number(req.query?.limit || 300);
+      const limit = Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(20, Math.round(requestedLimit)), 500)
+        : 300;
       const stats = {
         total: whatsappQueue.length,
         pending: whatsappQueue.filter((i) => i.status === "pending").length,
@@ -3531,7 +4959,9 @@ async function startServer() {
 
       return res.json({
         success: true,
-        items: whatsappQueue.slice(0, 100),
+        items: whatsappQueue.slice(0, limit),
+        totalStored: whatsappQueue.length,
+        truncated: whatsappQueue.length > limit,
         stats,
         alerts,
       });
@@ -3588,9 +5018,13 @@ async function startServer() {
     (req, res) => {
       const { id } = req.body;
       let count = 0;
+      const now = Date.now();
       whatsappQueue.forEach((item) => {
         if (!id || item.id === id) {
-          if (item.status === "failed" || item.status === "retrying") {
+          const isStuckSending =
+            item.status === "sending" &&
+            now - new Date(item.lastAttempt || item.createdAt || 0).getTime() > 120000;
+          if (item.status === "failed" || item.status === "retrying" || isStuckSending) {
             item.status = "pending";
             item.retryCount = 0;
             item.nextRetryAt = Date.now();
@@ -3728,12 +5162,27 @@ async function startServer() {
 
   app.post("/api/gemini/chat", requireAuth, async (req, res) => {
     try {
+      const actor = (req as any).user;
+      const rl = geminiRateLimiter(`gemini-chat:${actor?.ID_USER || req.ip || "anon"}`);
+      if (!rl.allowed) {
+        return res.status(429).json({
+          success: false,
+          message: `Terlalu banyak permintaan ke asisten AI. Silakan tunggu ${rl.retryAfterSec} detik.`,
+        });
+      }
+
       const { messages, roleId, model: requestedModel } = req.body;
 
       if (!Array.isArray(messages) || messages.length === 0) {
         return res.status(400).json({
           success: false,
           message: "Daftar percakapan tidak boleh kosong.",
+        });
+      }
+      if (messages.length > 40) {
+        return res.status(400).json({
+          success: false,
+          message: "Riwayat percakapan melebihi batas 40 pesan dalam satu sesi.",
         });
       }
 
@@ -3807,9 +5256,20 @@ Tugas Anda:
           : selectedRole.defaultModel;
       const systemInstruction = selectedRole.prompt;
 
+      for (const m of messages) {
+        const textVal = String(m?.text || m?.content || "").trim();
+        if (textVal.length > 4000) {
+          return res.status(400).json({
+            success: false,
+            message: "Panjang setiap pesan maksimal 4.000 karakter.",
+          });
+        }
+      }
+
       // Filter empty turns and guarantee conversation ends with a user turn
       const contents = messages
         .filter((m: any) => String(m?.text || m?.content || "").trim().length > 0)
+        .slice(-30)
         .map((m: any) => ({
           role: m.role === "model" || m.role === "assistant" ? "model" : "user",
           parts: [{ text: String(m.text || m.content || "").trim() }],
@@ -3877,6 +5337,14 @@ Tugas Anda:
     requireRole(WARGA_EDITOR_ROLES),
     async (req, res) => {
       try {
+        const actor = (req as any).user;
+        const rl = geminiRateLimiter(`gemini-extract:${actor?.ID_USER || req.ip || "anon"}`);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            message: `Terlalu banyak permintaan ekstraksi dokumen. Silakan tunggu ${rl.retryAfterSec} detik.`,
+          });
+        }
         const { fileBase64, mimeType, fileName } = req.body || {};
         if (!fileBase64 || typeof fileBase64 !== "string") {
           return res.status(400).json({
@@ -4251,7 +5719,16 @@ Tugas Anda:
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        maxAge: "7d",
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

@@ -69,15 +69,42 @@ async function requestJson(
   return data;
 }
 
+const READ_CACHE_TTL_MS = 8000;
+const readCache = new Map<string, { data: any; expiresAt: number }>();
+const inFlightGets = new Map<string, Promise<any>>();
+
+export function invalidateApiCache(prefix?: string) {
+  if (!prefix) {
+    readCache.clear();
+    inFlightGets.clear();
+    return;
+  }
+  for (const key of readCache.keys()) {
+    if (key.startsWith(prefix)) readCache.delete(key);
+  }
+  for (const key of inFlightGets.keys()) {
+    if (key.startsWith(prefix)) inFlightGets.delete(key);
+  }
+}
+
+function buildGetCacheKey(action: string, params: Record<string, any>): string {
+  const entries = Object.entries(params || {})
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `${action}:${JSON.stringify(entries)}`;
+}
+
 export const api = {
   setAuthToken,
   getAuthToken,
+  invalidateCache: invalidateApiCache,
 
   async getAuthStatus() {
     return requestJson('/api/auth/status', { method: 'GET' }, true);
   },
 
   async setupAdmin(payload: { nama: string; username: string; password: string }) {
+    invalidateApiCache();
     const res = await requestJson(
       '/api/auth/setup-admin',
       {
@@ -92,6 +119,7 @@ export const api = {
   },
 
   async login(payload: { username: string; password: string }) {
+    invalidateApiCache();
     const res = await requestJson(
       '/api/auth/login',
       {
@@ -106,6 +134,7 @@ export const api = {
   },
 
   async register(payload: { nama: string; username: string; password: string }) {
+    invalidateApiCache();
     const res = await requestJson(
       '/api/auth/register',
       {
@@ -120,6 +149,7 @@ export const api = {
   },
 
   async logout() {
+    invalidateApiCache();
     try {
       await requestJson('/api/auth/logout', { method: 'POST' }, true);
     } finally {
@@ -127,32 +157,63 @@ export const api = {
     }
   },
 
-  async fetch(action: string, params: any = {}) {
+  async fetch(action: string, params: any = {}, fetchOptions?: { forceRefresh?: boolean }) {
     const isRead = action.startsWith('get');
     const method = isRead ? 'GET' : 'POST';
 
-    let url = '/api/proxy';
-    const options: RequestInit = {
+    if (isRead) {
+      const cacheKey = buildGetCacheKey(action, params);
+      if (!fetchOptions?.forceRefresh) {
+        const cached = readCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          return cached.data;
+        }
+        const pending = inFlightGets.get(cacheKey);
+        if (pending) {
+          return pending;
+        }
+      } else {
+        readCache.delete(cacheKey);
+      }
+
+      const queryParams = new URLSearchParams({ action, ...params });
+      const url = `/api/proxy?${queryParams.toString()}`;
+      const promise = requestJson(url, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      })
+        .then((data) => {
+          if (data && data.error) {
+            console.warn(`[API Warning] ${action}: ${data.error}`);
+            return [];
+          }
+          readCache.set(cacheKey, {
+            data,
+            expiresAt: Date.now() + READ_CACHE_TTL_MS,
+          });
+          return data;
+        })
+        .finally(() => {
+          inFlightGets.delete(cacheKey);
+        });
+
+      inFlightGets.set(cacheKey, promise);
+      return promise;
+    }
+
+    const data = await requestJson('/api/proxy', {
       method,
       headers: {
         'Content-Type': 'application/json',
       },
-    };
+      body: JSON.stringify({ action, ...params }),
+    });
 
-    if (isRead) {
-      const queryParams = new URLSearchParams({ action, ...params });
-      url += `?${queryParams.toString()}`;
-    } else {
-      options.body = JSON.stringify({ action, ...params });
-    }
-
-    const data = await requestJson(url, options);
+    // Any mutating action invalidates cached reads so subsequent views stay fresh
+    invalidateApiCache();
 
     if (data && data.error) {
       console.warn(`[API Warning] ${action}: ${data.error}`);
-      if (action.startsWith('get')) {
-        return [];
-      }
     }
 
     return data;

@@ -1,10 +1,17 @@
 import { formatIndonesianPhone } from './phoneHelper';
 import { getLocalDateYMD } from '../lib/utils';
 
-let lastCsvImportStats = { skippedCount: 0, totalRows: 0 };
+let lastCsvImportStats: {
+  skippedCount: number;
+  totalRows: number;
+  skipReasons: string[];
+} = { skippedCount: 0, totalRows: 0, skipReasons: [] };
 
 export function getLastCsvImportStats() {
-  return { ...lastCsvImportStats };
+  return {
+    ...lastCsvImportStats,
+    skipReasons: [...lastCsvImportStats.skipReasons],
+  };
 }
 
 // Utility to parse dates and clean records
@@ -70,26 +77,52 @@ export function cleanIdNumber(val: any): string {
   return str;
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+function formatValidYMD(year: number, month: number, day: number): string {
+  if (!isValidCalendarDate(year, month, day)) return '';
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 export function normalizeDate(raw: any): string {
   if (!raw) return '';
 
   // If raw is already a Date object
   if (raw instanceof Date && !isNaN(raw.getTime())) {
-    const y = raw.getFullYear();
-    const m = String(raw.getMonth() + 1).padStart(2, '0');
-    const d = String(raw.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return formatValidYMD(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
   }
 
-  let str = String(raw).trim();
+  const str = String(raw).trim();
   if (!str || str === '-' || str === 'null' || str === 'undefined') return '';
 
   // If it's an ISO timestamp e.g. 1964-06-06T07:00:00.000Z
   if (str.includes('T')) {
     const isoDate = str.split('T')[0];
-    if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-      return isoDate;
+    const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      return formatValidYMD(Number(m[1]), Number(m[2]), Number(m[3]));
     }
+    return '';
   }
 
   // Check Excel numeric serial (e.g. 21955, 35477, 43867)
@@ -98,20 +131,18 @@ export function normalizeDate(raw: any): string {
     // Excel base date offset - read in UTC so local timezone never shifts day
     const date = new Date((serial - 25569) * 86400 * 1000);
     if (!isNaN(date.getTime())) {
-      const y = date.getUTCFullYear();
-      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(date.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      return formatValidYMD(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
     }
+    return '';
   }
 
   // Check DD|MM|YYYY
   if (str.includes('|')) {
     const parts = str.split('|').map(s => s.trim());
-    if (parts.length === 3) {
-      const [d, m, y] = parts;
-      return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    if (parts.length === 3 && /^\d{1,2}$/.test(parts[0]) && /^\d{1,2}$/.test(parts[1]) && /^\d{4}$/.test(parts[2])) {
+      return formatValidYMD(Number(parts[2]), Number(parts[1]), Number(parts[0]));
     }
+    return '';
   }
 
   // Check DD-MM-YYYY or YYYY-MM-DD
@@ -119,42 +150,39 @@ export function normalizeDate(raw: any): string {
     const parts = str.split('-').map(s => s.trim());
     if (parts.length === 3) {
       const [p1, p2, p3] = parts;
-      if (p1.length === 4) {
-        // YYYY-MM-DD
-        return `${p1}-${p2.padStart(2, '0')}-${p3.padStart(2, '0')}`;
-      } else if (p3.length === 4) {
-        // DD-MM-YYYY
-        return `${p3}-${p2.padStart(2, '0')}-${p1.padStart(2, '0')}`;
+      if (/^\d{4}$/.test(p1) && /^\d{1,2}$/.test(p2) && /^\d{1,2}$/.test(p3)) {
+        return formatValidYMD(Number(p1), Number(p2), Number(p3));
+      }
+      if (/^\d{1,2}$/.test(p1) && /^\d{1,2}$/.test(p2) && /^\d{4}$/.test(p3)) {
+        return formatValidYMD(Number(p3), Number(p2), Number(p1));
       }
     }
+    return '';
   }
 
-  // Check DD/MM/YYYY or MM/DD/YYYY
+  // Check DD/MM/YYYY or MM/DD/YYYY or YYYY/MM/DD
   if (str.includes('/')) {
     const parts = str.split('/').map(s => s.trim());
     if (parts.length === 3) {
       const [p1, p2, p3] = parts;
-      if (p3.length === 4) {
+      if (/^\d{1,2}$/.test(p1) && /^\d{1,2}$/.test(p2) && /^\d{4}$/.test(p3)) {
         const n1 = parseInt(p1, 10);
         const n2 = parseInt(p2, 10);
         if (n1 > 12) {
-          // p1 is definitely day, p2 is month: DD/MM/YYYY
-          return `${p3}-${String(n2).padStart(2, '0')}-${String(n1).padStart(2, '0')}`;
+          return formatValidYMD(Number(p3), n2, n1);
         } else if (n2 > 12) {
-          // p2 is definitely day, p1 is month: MM/DD/YYYY
-          return `${p3}-${String(n1).padStart(2, '0')}-${String(n2).padStart(2, '0')}`;
-        } else {
-          // Standard Indonesian format is DD/MM/YYYY
-          return `${p3}-${String(n2).padStart(2, '0')}-${String(n1).padStart(2, '0')}`;
+          return formatValidYMD(Number(p3), n1, n2);
         }
-      } else if (p1.length === 4) {
-        // YYYY/MM/DD
-        return `${p1}-${p2.padStart(2, '0')}-${p3.padStart(2, '0')}`;
+        return formatValidYMD(Number(p3), n2, n1);
+      }
+      if (/^\d{4}$/.test(p1) && /^\d{1,2}$/.test(p2) && /^\d{1,2}$/.test(p3)) {
+        return formatValidYMD(Number(p1), Number(p2), Number(p3));
       }
     }
+    return '';
   }
 
-  return str;
+  return '';
 }
 
 export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
@@ -197,6 +225,7 @@ export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
     if (h.includes('NOMORKK') || h === 'NOKK' || h === 'KK' || h.includes('KARTUKELUARGA')) headerMap['NOMOR_KK'] = idx;
     else if (h === 'NIK' || h.includes('NOKTP') || h.includes('NOMORKTP') || h === 'KTP') headerMap['NIK'] = idx;
     else if (h === 'NAMALENGKAP' || (!headerMap['NAMA_LENGKAP'] && h.includes('NAMA') && !h.includes('AYAH') && !h.includes('IBU'))) headerMap['NAMA_LENGKAP'] = idx;
+    else if (h === 'TTL' || h.includes('TEMPATTANGGALLAHIR') || h.includes('TEMPATTGL')) headerMap['TTL'] = idx;
     else if (h.includes('TEMPATLAHIR') || h === 'TEMPAT' || h.includes('TMPLAHIR')) headerMap['TEMPAT_LAHIR'] = idx;
     else if (h.includes('TANGGALLAHIR') || h.includes('TGLLAHIR') || h === 'TGL' || h === 'LAHIR') headerMap['TANGGAL_LAHIR'] = idx;
     else if (h.includes('JENISKELAMIN') || h === 'JK' || h.includes('GENDER') || h.includes('KELAMIN')) headerMap['JENIS_KELAMIN'] = idx;
@@ -235,6 +264,7 @@ export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
   const parsedList: Partial<WargaSeed>[] = [];
   let skippedCount = 0;
   let totalRows = 0;
+  const skipReasons: string[] = [];
 
   for (let r = headerIndex + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -257,16 +287,37 @@ export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
     };
 
     const rawNama = getValue('NAMA_LENGKAP');
-    const rawNik = cleanIdNumber(getRaw('NIK'));
-    const rawKk = cleanIdNumber(getRaw('NOMOR_KK'));
+    const rawNikCell = getRaw('NIK');
+    const rawNikStr = String(rawNikCell ?? '').trim();
+    const isScientificLostNik =
+      /^[\d.]+[eE][+-]?\d+$/.test(rawNikStr) &&
+      (rawNikStr.replace(/[^\d]/g, '').length < 15 || cleanIdNumber(rawNikCell).endsWith('0000'));
+    const rawNik = isScientificLostNik ? '' : cleanIdNumber(rawNikCell);
+
+    const rawKkCell = getRaw('NOMOR_KK');
+    const rawKkStr = String(rawKkCell ?? '').trim();
+    const isScientificLostKk =
+      /^[\d.]+[eE][+-]?\d+$/.test(rawKkStr) &&
+      (rawKkStr.replace(/[^\d]/g, '').length < 15 || cleanIdNumber(rawKkCell).endsWith('0000'));
+    const rawKk = isScientificLostKk ? '' : cleanIdNumber(rawKkCell);
 
     // Skip truly blank separator rows
     const hasAnyCell = row.some(cell => String(cell ?? '').trim() !== '');
     if (!hasAnyCell) continue;
 
     totalRows++;
+    if (isScientificLostNik) {
+      skippedCount++;
+      if (skipReasons.length < 10) {
+        skipReasons.push(`Baris ${r + 1}: NIK terpotong format scientific notation Excel (${rawNikStr}). Ubah format kolom NIK ke Text.`);
+      }
+      continue;
+    }
     if (!rawNama || !/^\d{16}$/.test(rawNik)) {
       skippedCount++;
+      if (skipReasons.length < 10) {
+        skipReasons.push(`Baris ${r + 1}: Nama atau NIK 16 digit tidak valid.`);
+      }
       continue;
     }
 
@@ -302,13 +353,28 @@ export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
     const rawHp = getRaw('HP_WHATSAPP');
     const cleanedHp = rawHp ? formatIndonesianPhone(String(rawHp)) : '';
 
+    // Support combined TTL column when explicit TEMPAT_LAHIR / TANGGAL_LAHIR missing
+    let tempatLahirVal = getValue('TEMPAT_LAHIR');
+    let tanggalLahirVal = normalizeDate(getRaw('TANGGAL_LAHIR'));
+    const ttlRaw = getValue('TTL');
+    if (ttlRaw && (!tempatLahirVal || !tanggalLahirVal)) {
+      const ttlDateMatch = ttlRaw.match(/(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})\s*$/);
+      if (ttlDateMatch) {
+        if (!tanggalLahirVal) tanggalLahirVal = normalizeDate(ttlDateMatch[1]);
+        const placePart = ttlRaw.slice(0, ttlDateMatch.index).replace(/[,\s]+$/, '').trim();
+        if (!tempatLahirVal && placePart) tempatLahirVal = placePart;
+      } else if (!tempatLahirVal) {
+        tempatLahirVal = ttlRaw;
+      }
+    }
+
     const wargaItem: Partial<WargaSeed> = {
       ID_WARGA: 'IMP-' + Math.random().toString(36).substr(2, 9),
       NOMOR_KK: rawKk,
       NIK: rawNik,
       NAMA_LENGKAP: rawNama,
-      TEMPAT_LAHIR: getValue('TEMPAT_LAHIR'),
-      TANGGAL_LAHIR: normalizeDate(getRaw('TANGGAL_LAHIR')),
+      TEMPAT_LAHIR: tempatLahirVal,
+      TANGGAL_LAHIR: tanggalLahirVal,
       JENIS_KELAMIN: jk,
       AGAMA: getValue('AGAMA') || 'Islam',
       PENDIDIKAN: getValue('PENDIDIKAN') || 'SMA/Sederajat',
@@ -341,7 +407,7 @@ export function parseWargaRows(rows: any[][]): Partial<WargaSeed>[] {
     parsedList.push(wargaItem);
   }
 
-  lastCsvImportStats = { skippedCount, totalRows };
+  lastCsvImportStats = { skippedCount, totalRows, skipReasons };
   return parsedList;
 }
 
@@ -418,13 +484,18 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
   rawHeaders.forEach((h, idx) => {
     if (!h) return;
     if (h.includes('TANGGAL') || h.includes('TGL') || h === 'DATE') headerMap['TANGGAL'] = idx;
-    else if (h.includes('URAIAN') || h.includes('KETERANGAN') || h.includes('DESKRIPSI') || h === 'KEPERLUAN') headerMap['URAIAN'] = idx;
+    else if (h.includes('URAIAN') || h.includes('DESKRIPSI') || h === 'KEPERLUAN') headerMap['URAIAN'] = idx;
+    else if (h.includes('KETERANGAN')) headerMap['KETERANGAN'] = idx;
     else if (h === 'JENIS' || h === 'TIPE' || h.includes('JENIS_TRANSAKSI')) headerMap['JENIS'] = idx;
     else if (h.includes('PENERIMAAN') || h === 'MASUK' || h.includes('KREDIT') || h.includes('PEMASUKAN')) headerMap['PENERIMAAN'] = idx;
     else if (h.includes('PENGELUARAN') || h === 'KELUAR' || h.includes('DEBIT')) headerMap['PENGELUARAN'] = idx;
     else if (h.includes('NOMINAL') || h.includes('JUMLAH') || h.includes('TOTAL') || h === 'NILAI') headerMap['NOMINAL'] = idx;
     else if (h.includes('PEMBAYAR') || h.includes('ATAS_NAMA') || h.includes('SUMBER') || h === 'DARI') headerMap['PEMBAYAR'] = idx;
   });
+
+  if (headerMap['URAIAN'] === undefined && headerMap['KETERANGAN'] !== undefined) {
+    headerMap['URAIAN'] = headerMap['KETERANGAN'];
+  }
 
   if (rows.length - headerIndex - 1 > 5000) {
     throw new Error('Ukuran file terlalu besar (maksimal 5.000 baris transaksi per impor). Bagi file menjadi beberapa bagian.');
@@ -433,6 +504,7 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
   const parsedList: TransaksiParsed[] = [];
   let skippedCount = 0;
   let totalRows = 0;
+  const skipReasons: string[] = [];
 
   for (let r = headerIndex + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -456,6 +528,7 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
 
     const rawTanggal = getRaw('TANGGAL');
     const rawUraian = getValue('URAIAN');
+    const rawKeterangan = headerMap['KETERANGAN'] !== undefined && headerMap['KETERANGAN'] !== headerMap['URAIAN'] ? getValue('KETERANGAN') : '';
     const rawJenis = getValue('JENIS').toLowerCase();
     const rawNominal = getRaw('NOMINAL');
     const rawPenerimaan = getRaw('PENERIMAAN');
@@ -468,12 +541,29 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
     }
 
     totalRows++;
-    const tgl = normalizeDate(rawTanggal) || getLocalDateYMD();
-    const uraian = rawUraian || 'Transaksi Kas';
+    const hasRawTanggal = rawTanggal !== undefined && rawTanggal !== null && String(rawTanggal).trim() !== '';
+    const parsedTgl = normalizeDate(rawTanggal);
+    if (hasRawTanggal && !parsedTgl) {
+      skippedCount++;
+      if (skipReasons.length < 10) {
+        skipReasons.push(`Baris ${r + 1}: Format tanggal tidak valid (${String(rawTanggal).trim()}).`);
+      }
+      continue;
+    }
+    const tgl = parsedTgl || getLocalDateYMD();
+    const uraian = rawUraian || rawKeterangan || 'Transaksi Kas';
 
     let penerimaan = parseNumeric(rawPenerimaan);
     let pengeluaran = parseNumeric(rawPengeluaran);
     let jenis: 'Pemasukan' | 'Pengeluaran' = 'Pemasukan';
+
+    if (penerimaan > 0 && pengeluaran > 0) {
+      skippedCount++;
+      if (skipReasons.length < 10) {
+        skipReasons.push(`Baris ${r + 1}: Kolom Penerimaan dan Pengeluaran tidak boleh terisi bersamaan.`);
+      }
+      continue;
+    }
 
     if (penerimaan > 0 && pengeluaran === 0) {
       jenis = 'Pemasukan';
@@ -500,6 +590,9 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
 
     if (penerimaan < 0 || pengeluaran < 0 || (penerimaan === 0 && pengeluaran === 0)) {
       skippedCount++;
+      if (skipReasons.length < 10) {
+        skipReasons.push(`Baris ${r + 1}: Nominal transaksi harus lebih dari 0.`);
+      }
       continue;
     }
 
@@ -515,7 +608,7 @@ export function parseTransaksiRows(rows: any[][]): TransaksiParsed[] {
     });
   }
 
-  lastCsvImportStats = { skippedCount, totalRows };
+  lastCsvImportStats = { skippedCount, totalRows, skipReasons };
   return parsedList;
 }
 
